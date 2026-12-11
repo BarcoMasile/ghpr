@@ -34,6 +34,18 @@ def test_parse_args_routing():
     assert ns_launch.refs == ["acme/api#1", "acme/api#2"]
     assert ns_launch.attach is False
 
+    assert parse_args(["t", "-q", "org:acme"]).command == "t"
+    assert parse_args(["l", "-n", "5"]).command == "l"
+    assert parse_args(["v", "1"]).command == "v"
+    assert parse_args(["r", "acme/api#1"]).command == "r"
+    assert parse_args(["c", "p"]).command == "c"
+    assert parse_args(["c", "p"]).config_action == "p"
+    ns_short = parse_args(["-c", "/tmp/x.yaml", "-O", "acme", "-o", "json", "l"])
+    assert ns_short.command == "l"
+    assert ns_short.config == "/tmp/x.yaml"
+    assert ns_short.orgs == ["acme"]
+    assert ns_short.output == "json"
+
 
 def test_cli_config_init_path_show(tmp_path, capsys):
     cfg_path = tmp_path / "ghpr.yaml"

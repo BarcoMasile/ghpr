@@ -36,41 +36,64 @@ from ghpr.launcher import LaunchResult, launch_prs_in_tmux
 from ghpr.tui import run_tui
 from ghpr.views import format_pr_detail_text, format_pr_list_text, pr_to_dict
 
-_SUBCOMMANDS = {"tui", "list", "ls", "view", "launch", "review", "config"}
+_SUBCOMMANDS = {
+    "tui",
+    "t",
+    "list",
+    "ls",
+    "l",
+    "view",
+    "v",
+    "launch",
+    "review",
+    "r",
+    "config",
+    "c",
+}
 _VALUE_FLAGS = {
     "--config",
+    "-c",
     "--query",
     "-q",
     "--org",
+    "-o",
     "--repo",
+    "-r",
     "--per-page",
+    "-n",
     "--prompt",
     "-p",
     "--prompt-file",
     "--preset",
     "--cwd",
+    "-w",
     "--session",
+    "-s",
     "--output",
+    "-O",
 }
 
 
 def _build_common_parser() -> argparse.ArgumentParser:
     common = argparse.ArgumentParser(add_help=False, argument_default=argparse.SUPPRESS)
-    common.add_argument("--config", help="Path to YAML config file (overrides $GHPR_CONFIG).")
+    common.add_argument("-c", "--config", help="Path to YAML config file (overrides $GHPR_CONFIG).")
     common.add_argument("-q", "--query", help="Override the GitHub search query.")
     common.add_argument(
+        "-O",
         "--org",
         dest="orgs",
         action="append",
         help="Filter PRs to a GitHub organization (repeatable).",
     )
     common.add_argument(
+        "-r",
         "--repo",
         dest="repos",
         action="append",
         help="Filter PRs to owner/repo (repeatable).",
     )
     common.add_argument(
+        "-d",
         "--drafts",
         dest="include_drafts",
         action="store_true",
@@ -82,13 +105,14 @@ def _build_common_parser() -> argparse.ArgumentParser:
         action="store_false",
         help="Exclude draft pull requests.",
     )
-    common.add_argument("--per-page", type=int, help="Number of pull requests per page.")
+    common.add_argument("-n", "--per-page", type=int, help="Number of pull requests per page.")
     common.add_argument("-p", "--prompt", help="Custom prompt template passed to omp.")
     common.add_argument("--prompt-file", help="Path to a file containing the prompt template.")
     common.add_argument("--preset", help="Named prompt preset from config 'prompts'.")
-    common.add_argument("--cwd", help="Working directory for spawned omp windows.")
-    common.add_argument("--session", help="Target tmux session name (default: GHPRs).")
+    common.add_argument("-w", "--cwd", help="Working directory for spawned omp windows.")
+    common.add_argument("-s", "--session", help="Target tmux session name (default: GHPRs).")
     common.add_argument(
+        "-a",
         "--attach",
         dest="attach",
         action="store_true",
@@ -101,6 +125,7 @@ def _build_common_parser() -> argparse.ArgumentParser:
         help="Do not attach or switch to the tmux session after launching.",
     )
     common.add_argument(
+        "-o",
         "--output",
         choices=("text", "json"),
         help="Output format (text or json).",
@@ -123,13 +148,14 @@ def build_parser() -> argparse.ArgumentParser:
 
     subparsers.add_parser(
         "tui",
+        aliases=["t"],
         parents=[common],
         help="Launch the interactive paginated PR selector TUI (default).",
     )
 
     list_parser = subparsers.add_parser(
         "list",
-        aliases=["ls"],
+        aliases=["ls", "l"],
         parents=[common],
         help="Print a paginated list of pull requests.",
     )
@@ -142,6 +168,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     view_parser = subparsers.add_parser(
         "view",
+        aliases=["v"],
         parents=[common],
         help="Show detailed metadata and description for a pull request.",
     )
@@ -152,7 +179,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     launch_parser = subparsers.add_parser(
         "launch",
-        aliases=["review"],
+        aliases=["review", "r"],
         parents=[common],
         help="Launch omp review windows in tmux for one or more pull requests.",
     )
@@ -164,19 +191,29 @@ def build_parser() -> argparse.ArgumentParser:
 
     config_parser = subparsers.add_parser(
         "config",
+        aliases=["c"],
         parents=[common],
         help="Manage ghpr YAML configuration.",
     )
     config_sub = config_parser.add_subparsers(dest="config_action", metavar="ACTION")
-    init_parser = config_sub.add_parser("init", parents=[common], help="Write default config file.")
+    init_parser = config_sub.add_parser(
+        "init", aliases=["i"], parents=[common], help="Write default config file."
+    )
     init_parser.add_argument(
+        "-f",
         "--force",
         action="store_true",
         help="Overwrite an existing config file.",
     )
-    config_sub.add_parser("show", parents=[common], help="Print effective configuration.")
-    config_sub.add_parser("path", parents=[common], help="Print resolved config file path.")
-    config_sub.add_parser("edit", parents=[common], help="Open config file in $VISUAL/$EDITOR.")
+    config_sub.add_parser(
+        "show", aliases=["s"], parents=[common], help="Print effective configuration."
+    )
+    config_sub.add_parser(
+        "path", aliases=["p"], parents=[common], help="Print resolved config file path."
+    )
+    config_sub.add_parser(
+        "edit", aliases=["e"], parents=[common], help="Open config file in $VISUAL/$EDITOR."
+    )
 
     return parser
 
@@ -216,7 +253,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 def _detect_output_format(argv: list[str]) -> str:
     for idx, tok in enumerate(argv):
-        if tok == "--output" and idx + 1 < len(argv) and argv[idx + 1] == "json":
+        if tok in ("--output", "-o") and idx + 1 < len(argv) and argv[idx + 1] == "json":
             return "json"
         if tok == "--output=json":
             return "json"
@@ -452,14 +489,14 @@ def _handle_config(ns: argparse.Namespace, config: AppConfig) -> int:
     if not action:
         raise FatalError("Missing config action. Use one of: init, show, path, edit.")
 
-    if action == "path":
+    if action in ("path", "p"):
         if ns.output == "json":
             print(json.dumps({"path": config.config_path}, indent=2, ensure_ascii=False))
         else:
             print(config.config_path)
         return 0
 
-    if action == "init":
+    if action in ("init", "i"):
         _write_config_template(config.config_path, force=bool(getattr(ns, "force", False)))
         if ns.output == "json":
             print(
@@ -473,7 +510,7 @@ def _handle_config(ns: argparse.Namespace, config: AppConfig) -> int:
             print(f"Created config: {config.config_path}")
         return 0
 
-    if action == "show":
+    if action in ("show", "s"):
         data: dict[str, Any] = dataclasses.asdict(config)
         if data.get("github_token"):
             data["github_token"] = "***"
@@ -483,7 +520,7 @@ def _handle_config(ns: argparse.Namespace, config: AppConfig) -> int:
             print(yaml.safe_dump(data, sort_keys=False, allow_unicode=True).rstrip())
         return 0
 
-    if action == "edit":
+    if action in ("edit", "e"):
         if not os.path.exists(config.config_path):
             _write_config_template(config.config_path, force=False)
         editor_cmd = _resolve_editor_cmd()
@@ -505,15 +542,15 @@ def main(argv: list[str] | None = None) -> int:
         config = _load_effective_config(ns)
 
         cmd = ns.command
-        if cmd == "tui":
+        if cmd in ("tui", "t"):
             return _handle_tui(ns, config)
-        if cmd in ("list", "ls"):
+        if cmd in ("list", "ls", "l"):
             return _handle_list(ns, config)
-        if cmd == "view":
+        if cmd in ("view", "v"):
             return _handle_view(ns, config)
-        if cmd in ("launch", "review"):
+        if cmd in ("launch", "review", "r"):
             return _handle_launch(ns, config)
-        if cmd == "config":
+        if cmd in ("config", "c"):
             return _handle_config(ns, config)
         raise FatalError(f"Unknown command '{cmd}'.")
     except FatalError as exc:
