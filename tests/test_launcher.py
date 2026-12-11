@@ -116,6 +116,33 @@ def test_launch_prompt_in_tmux_opens_window_without_attach(monkeypatch, tmp_path
     assert not any(c[1] in ("attach-session", "switch-client") for c in calls)
 
 
+def test_launch_prs_avoids_names_of_non_ghpr_windows(monkeypatch, tmp_path):
+    calls: list[list[str]] = []
+
+    def fake_run(cmd, **_kwargs):
+        calls.append(list(cmd))
+        if cmd[1] == "list-windows" and cmd[-1] == "#{window_name}":
+            # A window renamed by hand plus a prompt window, neither has @ghpr_url.
+            return SimpleNamespace(returncode=0, stdout="api#7\nprompt\n", stderr="")
+        if cmd[1] == "list-windows":
+            return SimpleNamespace(
+                returncode=0, stdout="@1\tapi#7\t\t0\n@2\tprompt\t\t0\n", stderr=""
+            )
+        if cmd[1] == "new-window":
+            return SimpleNamespace(returncode=0, stdout="@3\n", stderr="")
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr("ghpr.launcher.resolve_tmux_bin", lambda: "/usr/bin/tmux")
+    monkeypatch.setattr("ghpr.launcher.resolve_harness_bin", lambda h, b=None: f"/usr/bin/{h}")
+    monkeypatch.setattr("ghpr.launcher.subprocess.run", fake_run)
+
+    cfg = AppConfig(config_path="c.yaml", tmux_session="GHPRs")
+    pr = make_pr(7, repo="acme/api")
+    results = launch_prs_in_tmux([pr], cfg, "Review {url}", cwd=str(tmp_path), attach=False)
+    assert results[0].window_name == "acme/api#7"
+    assert sum(c[1] == "has-session" for c in calls) == 1
+
+
 def test_launch_prompt_in_tmux_attach_selects_window_and_reports_failure(monkeypatch, tmp_path):
     calls: list[list[str]] = []
 

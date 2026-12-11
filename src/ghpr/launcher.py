@@ -87,9 +87,6 @@ def _tmux_has_session(tmux_bin: str, session_name: str) -> bool:
 
 
 def _existing_ghpr_windows(tmux_bin: str, session_name: str) -> dict[str, tuple[str, str, bool]]:
-    if not _tmux_has_session(tmux_bin, session_name):
-        return {}
-
     proc = subprocess.run(
         [
             tmux_bin,
@@ -246,9 +243,8 @@ def launch_prs_in_tmux(
 
     session_exists = _tmux_has_session(tmux_bin, session_name)
     existing = _existing_ghpr_windows(tmux_bin, session_name) if session_exists else {}
-    existing_names = {
-        win_name for win_id, win_name, pane_dead in existing.values() if not pane_dead and win_id
-    }
+    # All windows count, not only ghpr ones: manual or prompt windows must not share a name.
+    existing_names = _list_session_window_names(tmux_bin, session_name) if session_exists else set()
 
     results: list[LaunchResult] = []
     first_window_id: str | None = None
