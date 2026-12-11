@@ -164,6 +164,16 @@ prompts:
 
 Supported prompt placeholders: `{url}`, `{number}`, `{repo}`, `{title}`, `{author}`, `{base_ref}`, `{head_ref}`. If `{url}` is omitted, the PR URL is appended automatically.
 
+## Changelog
+
+### 0.3.0
+
+- PRs are checked out (detached HEAD) in a managed clone of their repository under `worktrees.root` (default `~/.local/share/ghpr`). An extra `git worktree` is created only when every checkout of that repository is open in a ghpr `tmux` window or has local changes; it is removed when its harness exits unless it has local changes.
+- New `ghpr worktree` (`w`) command: `list` (`ls`, `l`) with a reusable index, `remove` (`rm`, `r`) by index, `owner/repo` or PR ref, and `prune` (`p`) for repositories unused for longer than `worktrees.prune_after` (`--dry-run`, `--force`).
+- New `--worktree` / `--no-worktree` flags; `-w` / `--cwd` still overrides the managed checkout.
+- New `worktrees` config section (`enabled`, `root`, `clone_protocol: ssh|https`, `prune_after`); durations accept days (e.g. `7d`).
+- Launch output shows each window's working directory (`cwd` in JSON output).
+
 ## Development
 
 ```sh
