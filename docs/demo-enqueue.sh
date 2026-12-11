@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Reproducible README demo: `asciinema rec -c docs/demo.sh docs/demo.cast`, then
-# `agg docs/demo.cast docs/demo.gif`. Uses public octocat/Hello-World PRs, an isolated
+# Reproducible README demo: `asciinema rec -c docs/demo-enqueue.sh docs/demo-enqueue.cast`, then
+# `agg docs/demo-enqueue.cast docs/demo-enqueue.gif`. Uses public octocat/Hello-World PRs, an isolated
 # config, tmux server, and a stand-in harness so nothing personal is recorded.
 set -u
 D=/tmp/ghpr-demo
