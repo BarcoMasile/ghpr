@@ -19,6 +19,8 @@ DEFAULT_TMUX_SESSION = "GHPRs"
 DEFAULT_QUERY = "is:pr is:open archived:false review-requested:@me"
 DEFAULT_PROMPT = "Review this pull request: {url}"
 DEFAULT_PAGE_SIZE = 15
+DEFAULT_AUTO_REFRESH = "10m"
+DEFAULT_AUTO_REFRESH_SECONDS = 600
 
 DEFAULT_CONFIG_TEMPLATE = """\
 # ghpr configuration
@@ -42,6 +44,9 @@ include_drafts: false
 
 # Number of pull requests fetched per page.
 page_size: 15
+
+# Auto-refresh interval while in interactive TUI mode (e.g. "10m", "30s", "1h", or "off").
+auto_refresh: "10m"
 
 # Target tmux session name for launched omp windows.
 tmux_session: "GHPRs"
@@ -72,6 +77,9 @@ prompt: "Review this pull request: {url}"
 """
 
 _PLACEHOLDER_RE = re.compile(r"\{(url|number|repo|title|author|base_ref|head_ref)\}")
+_DURATION_RE = re.compile(
+    r"^(\d+)\s*(s|sec|secs|second|seconds|m|min|mins|minute|minutes|h|hr|hrs|hour|hours)?$"
+)
 
 
 def _import_yaml() -> Any:
@@ -173,6 +181,39 @@ def _validate_str_list(raw: dict[str, Any], key: str) -> list[str]:
     return [item.strip() for item in val if item.strip()]
 
 
+def parse_duration_seconds(value: Any, *, key: str = "auto_refresh") -> int | None:
+    if isinstance(value, bool):
+        raise FatalError(
+            f"Config key '{key}' must be a duration string (e.g. '10m', '30s') or integer seconds."
+        )
+    if isinstance(value, int):
+        return value if value > 0 else None
+    if not isinstance(value, str):
+        raise FatalError(
+            f"Config key '{key}' must be a duration string (e.g. '10m', '30s') or integer seconds."
+        )
+
+    cleaned = value.strip().lower()
+    if cleaned in ("", "0", "off", "false", "none", "disabled"):
+        return None
+
+    match = _DURATION_RE.match(cleaned)
+    if not match:
+        raise FatalError(
+            f"Invalid duration '{value}' for config key '{key}'. "
+            "Use e.g. '30s', '10m', '1h', or 'off'."
+        )
+    amount = int(match.group(1))
+    unit = match.group(2) or "s"
+    if amount <= 0:
+        return None
+    if unit.startswith("h"):
+        return amount * 3600
+    if unit.startswith("m"):
+        return amount * 60
+    return amount
+
+
 def _validate_str_map(raw: dict[str, Any], key: str) -> dict[str, str]:
     if key not in raw or raw[key] is None:
         return {}
@@ -198,6 +239,8 @@ class AppConfig:
     repos: list[str] = field(default_factory=list)
     include_drafts: bool = False
     page_size: int = DEFAULT_PAGE_SIZE
+    auto_refresh: str = DEFAULT_AUTO_REFRESH
+    auto_refresh_seconds: int | None = DEFAULT_AUTO_REFRESH_SECONDS
     tmux_session: str = DEFAULT_TMUX_SESSION
     auto_attach: bool = True
     omp_bin: str = "omp"
@@ -227,6 +270,13 @@ def build_app_config(
     cfg_repos = _validate_str_list(raw, "repos")
     cfg_drafts = _validate_bool(raw, "include_drafts", False)
     cfg_page_size = _validate_positive_int(raw, "page_size", DEFAULT_PAGE_SIZE)
+    if "auto_refresh" in raw and raw["auto_refresh"] is not None:
+        raw_refresh = raw["auto_refresh"]
+        cfg_auto_refresh_seconds = parse_duration_seconds(raw_refresh, key="auto_refresh")
+        cfg_auto_refresh = str(raw_refresh) if cfg_auto_refresh_seconds else "off"
+    else:
+        cfg_auto_refresh = DEFAULT_AUTO_REFRESH
+        cfg_auto_refresh_seconds = DEFAULT_AUTO_REFRESH_SECONDS
     cfg_session = (
         _validate_str(raw, "tmux_session", DEFAULT_TMUX_SESSION).strip() or DEFAULT_TMUX_SESSION
     )
@@ -264,6 +314,8 @@ def build_app_config(
         repos=list(dict.fromkeys(final_repos)),
         include_drafts=final_drafts,
         page_size=final_page_size,
+        auto_refresh=cfg_auto_refresh,
+        auto_refresh_seconds=cfg_auto_refresh_seconds,
         tmux_session=final_session,
         auto_attach=final_auto_attach,
         omp_bin=cfg_omp_bin,

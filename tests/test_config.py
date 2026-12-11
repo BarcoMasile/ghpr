@@ -13,6 +13,7 @@ from ghpr.config import (
     DEFAULT_TMUX_SESSION,
     build_app_config,
     load_config,
+    parse_duration_seconds,
     render_prompt,
     resolve_config_path,
     save_config,
@@ -71,6 +72,25 @@ def test_build_app_config_defaults_and_overrides():
 
     defaults = build_app_config({})
     assert defaults.page_size == DEFAULT_PAGE_SIZE
+    assert defaults.auto_refresh == "10m"
+    assert defaults.auto_refresh_seconds == 600
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("10m", 600),
+        ("30s", 30),
+        ("2h", 7200),
+        ("45", 45),
+        (120, 120),
+        ("off", None),
+        ("0", None),
+        (0, None),
+    ],
+)
+def test_parse_duration_seconds(raw, expected):
+    assert parse_duration_seconds(raw) == expected
 
 
 @pytest.mark.parametrize(
@@ -78,6 +98,8 @@ def test_build_app_config_defaults_and_overrides():
     [
         {"page_size": 0},
         {"page_size": True},
+        {"auto_refresh": "not-a-duration"},
+        {"auto_refresh": True},
         {"orgs": "not-a-list"},
         {"repos": [123]},
         {"include_drafts": "yes"},
