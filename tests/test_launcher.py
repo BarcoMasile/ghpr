@@ -1,0 +1,130 @@
+"""Tests for tmux and omp launcher behavior."""
+
+from __future__ import annotations
+
+import os
+import subprocess
+
+from conftest import make_pr
+
+from ghpr.config import AppConfig
+from ghpr.launcher import (
+    _build_omp_shell_cmd,
+    format_window_name,
+    launch_prs_in_tmux,
+)
+
+
+def test_format_window_name_disambiguation():
+    pr1 = make_pr(42, repo="acme/api")
+    pr2 = make_pr(42, repo="beta/api")
+
+    existing: set[str] = set()
+    name1 = format_window_name(pr1, existing)
+    assert name1 == "api#42"
+    existing.add(name1)
+
+    name2 = format_window_name(pr2, existing)
+    assert name2 == "beta/api#42"
+
+
+def test_build_omp_shell_cmd_home_and_multiline_prompt():
+    home = os.path.expanduser("~")
+    cmd_home = _build_omp_shell_cmd("/usr/bin/omp", ["--model", "sonnet"], home, "Line1\n'Line2'")
+    assert cmd_home[0:2] == ["sh", "-c"]
+    assert cmd_home[3] == "ghpr-omp"
+    assert cmd_home[4:] == ["/usr/bin/omp", "--model", "sonnet", "--allow-home", "Line1\n'Line2'"]
+
+    cmd_other = _build_omp_shell_cmd("/usr/bin/omp", [], "/tmp", "Review")
+    assert "--allow-home" not in cmd_other
+
+
+def test_launch_prs_in_tmux_creates_session_skips_open_and_switches(monkeypatch, tmp_path):
+    calls: list[list[str]] = []
+    has_session_state = {"exists": False}
+
+    monkeypatch.setattr("ghpr.launcher.resolve_tmux_bin", lambda: "/usr/bin/tmux")
+    monkeypatch.setattr("ghpr.launcher.resolve_omp_bin", lambda _: "/usr/bin/omp")
+    monkeypatch.setattr("ghpr.launcher.sys.stdout.isatty", lambda: True)
+    monkeypatch.setattr("ghpr.launcher.sys.stdin.isatty", lambda: True)
+    monkeypatch.setenv("TMUX", "/tmp/tmux-1000/default,123,0")
+
+    def fake_run(cmd, **_kwargs):
+        calls.append(list(cmd))
+        sub = cmd[1]
+        if sub == "has-session":
+            return subprocess.CompletedProcess(cmd, 0 if has_session_state["exists"] else 1)
+        if sub == "new-session":
+            has_session_state["exists"] = True
+            return subprocess.CompletedProcess(cmd, 0, stdout="@1\n", stderr="")
+        if sub == "new-window":
+            return subprocess.CompletedProcess(cmd, 0, stdout="@2\n", stderr="")
+        if sub == "display-message":
+            return subprocess.CompletedProcess(cmd, 0, stdout="main\n", stderr="")
+        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+    monkeypatch.setattr("ghpr.launcher.subprocess.run", fake_run)
+
+    cfg = AppConfig(config_path="/tmp/c.yaml", tmux_session="GHPRs", auto_attach=True)
+    pr1 = make_pr(1, repo="acme/api")
+    pr2 = make_pr(1, repo="beta/api")
+
+    results = launch_prs_in_tmux(
+        [pr1, pr2],
+        cfg,
+        prompt_template="Review {url}",
+        cwd=str(tmp_path),
+        attach=True,
+    )
+
+    assert [(r.window_id, r.window_name, r.status) for r in results] == [
+        ("@1", "api#1", "launched"),
+        ("@2", "beta/api#1", "launched"),
+    ]
+    assert any(c[1] == "new-session" and "-s" in c and "GHPRs" in c for c in calls)
+    assert any(c[1] == "new-window" and "=GHPRs:" in c for c in calls)
+    assert any(c[1:5] == ["set-window-option", "-t", "@1", "@ghpr_url"] for c in calls)
+    assert any(c[1:5] == ["set-window-option", "-t", "@2", "automatic-rename"] for c in calls)
+    assert any(c[1] == "select-window" and "@1" in c for c in calls)
+    assert any(c[1] == "switch-client" and "=GHPRs" in c for c in calls)
+
+
+def test_launch_prs_in_tmux_skips_already_open_and_attaches_outside_tmux(monkeypatch, tmp_path):
+    calls: list[list[str]] = []
+
+    monkeypatch.setattr("ghpr.launcher.resolve_tmux_bin", lambda: "/usr/bin/tmux")
+    monkeypatch.setattr("ghpr.launcher.resolve_omp_bin", lambda _: "/usr/bin/omp")
+    monkeypatch.setattr("ghpr.launcher.sys.stdout.isatty", lambda: True)
+    monkeypatch.setattr("ghpr.launcher.sys.stdin.isatty", lambda: True)
+    monkeypatch.delenv("TMUX", raising=False)
+
+    pr_open = make_pr(5, repo="acme/api")
+    pr_dead = make_pr(6, repo="acme/api")
+
+    def fake_run(cmd, **_kwargs):
+        calls.append(list(cmd))
+        sub = cmd[1]
+        if sub == "has-session":
+            return subprocess.CompletedProcess(cmd, 0)
+        if sub == "list-windows":
+            out = f"@10\tapi#5\t{pr_open.url}\t0\n@11\tapi#6\t{pr_dead.url}\t1\n"
+            return subprocess.CompletedProcess(cmd, 0, stdout=out, stderr="")
+        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+    monkeypatch.setattr("ghpr.launcher.subprocess.run", fake_run)
+
+    cfg = AppConfig(config_path="/tmp/c.yaml", tmux_session="GHPRs", auto_attach=True)
+    results = launch_prs_in_tmux(
+        [pr_open, pr_dead],
+        cfg,
+        prompt_template="Review {url}",
+        cwd=str(tmp_path),
+        attach=True,
+    )
+
+    assert [(r.window_id, r.status) for r in results] == [
+        ("@10", "already_open"),
+        ("@11", "launched"),
+    ]
+    assert any(c[1] == "respawn-pane" and "@11" in c for c in calls)
+    assert any(c[1] == "attach-session" and "=GHPRs" in c for c in calls)
