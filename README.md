@@ -1,10 +1,10 @@
 # ghpr
 
-Interactive GitHub pull request reviewer CLI that fetches PRs awaiting your review, lets you browse/select them in a paginated `curses` TUI (or CLI subcommands), and launches dedicated `omp` windows inside a `GHPRs` `tmux` session.
+Interactive GitHub pull request reviewer CLI that fetches PRs awaiting your review, lets you browse/select them in a paginated `curses` TUI (or CLI subcommands), and launches dedicated AI agent windows (`omp`, `opencode`, `antigravity`/`agy`, or `claude`) inside a `GHPRs` `tmux` session.
 
 ## Getting Started
 
-1. **Install `ghpr`** (requires Python `>=3.12`, `tmux`, and `omp` in `PATH`):
+1. **Install `ghpr`** (requires Python `>=3.12`, `tmux`, and at least one supported harness: `omp`, `opencode`, `agy`, or `claude`):
 
    ```sh
    uv tool install git+https://github.com/BarcoMasile/ghpr.git
@@ -63,7 +63,9 @@ Every subcommand and `config` action supports a single-character alias:
 | `--prompt TEXT` | `-p` | Custom prompt template for `omp` |
 | `--prompt-file PATH` | | Load prompt template from file |
 | `--preset NAME` | | Use named prompt preset from `prompts:` |
-| `--cwd DIR` | `-w` | Working directory for spawned `omp` windows |
+| `--harness NAME` | `-H` | Agent harness (`omp`, `opencode`, `antigravity`/`agy`, `claude`) |
+| `--harness-bin BIN` | | Override executable path/name for the active harness |
+| `--cwd DIR` | `-w` | Working directory for spawned harness windows |
 | `--session NAME` | `-s` | Target `tmux` session name (default: `GHPRs`) |
 | `--attach` / `--no-attach` | `-a` | Attach/switch to `tmux` session after launch |
 | `--output text\|json` | `-o` | Output format (`text` or `json`) |
@@ -78,8 +80,9 @@ Every subcommand and `config` action supports a single-character alias:
 | `A` | Clear all selections |
 | `n` / `p` / `←` / `→` / `PgDn` / `PgUp` | Next / previous page (prefetches 3 pages on start, +2 on last loaded page) |
 | `v` | View PR details (`j/k` scroll, `v`/`Esc`/`q` back) |
+| `h` | Cycle harness (`omp` → `opencode` → `antigravity` → `claude`) |
 | `r` | Refresh |
-| `Enter` / `l` | Launch `omp` in `tmux` for selected PRs |
+| `Enter` / `l` | Launch selected harness in `tmux` for selected PRs |
 | `q` / `Esc` | Quit |
 
 Lists and TUI rows also display your review state (`YOU:APPROVE`, `YOU:REQUEST CHANGES`, `YOU:COMMENT`), other reviewers' count (`REV:<n>`), overall review decision (`APPROVED`, `CHANGES_REQUESTED`, `REVIEW_REQUIRED`), and CI status (`CI:<state>`). TUI auto-refresh defaults to `10m` (`auto_refresh` in config).
