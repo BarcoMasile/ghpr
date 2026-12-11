@@ -47,6 +47,52 @@ def test_parse_args_routing():
     assert ns_short.output == "json"
     assert ns_short.harness == "claude"
 
+    ns_e_prompt = parse_args(["e", "-p", "Audit tests"])
+    assert ns_e_prompt.command == "e"
+    assert ns_e_prompt.prompt == "Audit tests"
+
+    ns_flag_e = parse_args(["-e", "acme/api#4"])
+    assert ns_flag_e.command == "enqueue"
+    assert ns_flag_e.refs == ["acme/api#4"]
+
+
+def test_cli_enqueue_pr_and_custom_prompt_without_attach(monkeypatch, tmp_path, capsys):
+    cfg_path = tmp_path / "cfg.yaml"
+    cfg_path.write_text("tmux:\n  auto_attach: true\n", encoding="utf-8")
+
+    pr_calls: list[tuple[list[str], bool]] = []
+    prompt_calls: list[tuple[str, bool]] = []
+
+    class FakeClient:
+        def fetch_pr_by_ref(self, owner, repo, number):
+            return make_pr(number, repo=f"{owner}/{repo}")
+
+    monkeypatch.setattr("ghpr.cli._create_client", lambda cfg: FakeClient())
+    monkeypatch.setattr(
+        "ghpr.cli.launch_prs_in_tmux",
+        lambda prs, cfg, prompt_template, cwd, attach: (
+            pr_calls.append(([p.url for p in prs], attach))
+            or [LaunchResult(prs[0].url, "@1", "api#9", "launched", "omp")]
+        ),
+    )
+    monkeypatch.setattr(
+        "ghpr.cli.launch_prompt_in_tmux",
+        lambda prompt, cfg, cwd, attach: (
+            prompt_calls.append((prompt, attach))
+            or LaunchResult("", "@2", "prompt", "launched", "omp")
+        ),
+    )
+
+    assert main(["-c", str(cfg_path), "e", "acme/api#9", "-o", "json"]) == 0
+    out1 = json.loads(capsys.readouterr().out)
+    assert out1["results"][0]["window_name"] == "api#9"
+    assert pr_calls == [(["https://github.com/acme/api/pull/9"], False)]
+
+    assert main(["-c", str(cfg_path), "enqueue", "Check all unit tests"]) == 0
+    out2 = capsys.readouterr().out
+    assert "Opened [omp]: GHPRs:prompt" in out2
+    assert prompt_calls == [("Check all unit tests", False)]
+
 
 def test_cli_config_init_path_show(tmp_path, capsys):
     cfg_path = tmp_path / "ghpr.yaml"

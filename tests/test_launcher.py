@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import subprocess
+from types import SimpleNamespace
 
 from conftest import make_pr
 
@@ -12,6 +13,7 @@ from ghpr.launcher import (
     _build_harness_shell_cmd,
     _build_omp_shell_cmd,
     format_window_name,
+    launch_prompt_in_tmux,
     launch_prs_in_tmux,
 )
 
@@ -64,6 +66,33 @@ def test_build_harness_shell_cmd_variants():
     )
     assert claude_cmd[3] == "ghpr-claude"
     assert claude_cmd[4:] == ["/usr/bin/claude", "--model", "opus", "Review PR"]
+
+
+def test_launch_prompt_in_tmux_opens_window_without_attach(monkeypatch, tmp_path):
+    calls: list[list[str]] = []
+
+    def fake_run(cmd, **_kwargs):
+        calls.append(list(cmd))
+        if cmd[1] == "has-session":
+            return SimpleNamespace(returncode=0, stdout="", stderr="")
+        if cmd[1] == "list-windows":
+            return SimpleNamespace(returncode=0, stdout="prompt\n", stderr="")
+        if cmd[1] == "new-window":
+            return SimpleNamespace(returncode=0, stdout="@9\n", stderr="")
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr("ghpr.launcher.resolve_tmux_bin", lambda: "/usr/bin/tmux")
+    monkeypatch.setattr("ghpr.launcher.resolve_harness_bin", lambda h, b=None: f"/usr/bin/{h}")
+    monkeypatch.setattr("ghpr.launcher.subprocess.run", fake_run)
+
+    cfg = AppConfig(config_path="c.yaml", harness="claude", tmux_session="GHPRs")
+    res = launch_prompt_in_tmux("Audit unit tests", cfg, cwd=str(tmp_path), attach=False)
+    assert res.window_id == "@9"
+    assert res.window_name == "prompt-2"
+    assert res.harness == "claude"
+    assert res.pr_url == ""
+    assert any(c[1] == "new-window" and "prompt-2" in c for c in calls)
+    assert not any(c[1] in ("attach-session", "switch-client") for c in calls)
 
 
 def test_launch_prs_in_tmux_creates_session_skips_open_and_switches(monkeypatch, tmp_path):

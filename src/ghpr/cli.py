@@ -32,7 +32,7 @@ from ghpr.github import (
     resolve_github_token,
     save_last_list_cache,
 )
-from ghpr.launcher import LaunchResult, launch_prs_in_tmux
+from ghpr.launcher import LaunchResult, launch_prompt_in_tmux, launch_prs_in_tmux
 from ghpr.tui import run_tui
 from ghpr.views import format_pr_detail_text, format_pr_list_text, pr_to_dict
 
@@ -47,6 +47,8 @@ _SUBCOMMANDS = {
     "launch",
     "review",
     "r",
+    "enqueue",
+    "e",
     "config",
     "c",
 }
@@ -136,6 +138,12 @@ def _build_common_parser() -> argparse.ArgumentParser:
         help="Do not attach or switch to the tmux session after launching.",
     )
     common.add_argument(
+        "-e",
+        "--enqueue",
+        action="store_true",
+        help="Open interactive tmux window(s) for PR ref(s) or a custom prompt without attaching.",
+    )
+    common.add_argument(
         "-o",
         "--output",
         choices=("text", "json"),
@@ -192,12 +200,24 @@ def build_parser() -> argparse.ArgumentParser:
         "launch",
         aliases=["review", "r"],
         parents=[common],
-        help="Launch omp review windows in tmux for one or more pull requests.",
+        help="Launch review windows in tmux for one or more pull requests.",
     )
     launch_parser.add_argument(
         "refs",
-        nargs="+",
+        nargs="*",
         help="One or more PR URLs, owner/repo#number specs, or cached indices.",
+    )
+
+    enqueue_parser = subparsers.add_parser(
+        "enqueue",
+        aliases=["e"],
+        parents=[common],
+        help="Open interactive tmux window(s) for PR ref(s) or a custom prompt without attaching.",
+    )
+    enqueue_parser.add_argument(
+        "refs",
+        nargs="*",
+        help="PR ref(s) (URL, owner/repo#number, index) or an inline custom prompt.",
     )
 
     config_parser = subparsers.add_parser(
@@ -231,12 +251,15 @@ def build_parser() -> argparse.ArgumentParser:
 
 def _prepare_argv(argv: list[str]) -> list[str]:
     idx = 0
+    has_enqueue_flag = False
     while idx < len(argv):
         tok = argv[idx]
         if tok == "--":
             break
         if tok in ("-h", "--help", "--version"):
             return list(argv)
+        if tok in ("-e", "--enqueue"):
+            has_enqueue_flag = True
         if tok in _VALUE_FLAGS:
             idx += 2
             continue
@@ -248,8 +271,8 @@ def _prepare_argv(argv: list[str]) -> list[str]:
             continue
         if tok in _SUBCOMMANDS:
             return list(argv)
-        return ["tui", *argv]
-    return ["tui", *argv]
+        return ["enqueue" if has_enqueue_flag else "tui", *argv]
+    return ["enqueue" if has_enqueue_flag else "tui", *argv]
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -354,7 +377,8 @@ def _print_launch_results(
 
     for res in results:
         verb = "Opened" if res.status == "launched" else "Already open"
-        print(f"{verb} [{res.harness}]: {session_name}:{res.window_name} ({res.pr_url})")
+        suffix = f" ({res.pr_url})" if res.pr_url else ""
+        print(f"{verb} [{res.harness}]: {session_name}:{res.window_name}{suffix}")
 
 
 def _handle_tui(ns: argparse.Namespace, config: AppConfig) -> int:
@@ -443,13 +467,66 @@ def _handle_view(ns: argparse.Namespace, config: AppConfig) -> int:
     return 0
 
 
+def _handle_enqueue(ns: argparse.Namespace, config: AppConfig) -> int:
+    refs = list(getattr(ns, "refs", None) or [])
+    prompt_arg = getattr(ns, "prompt", None)
+    prompt_file = getattr(ns, "prompt_file", None)
+    preset = getattr(ns, "preset", None)
+    has_explicit_prompt = any(x is not None for x in (prompt_arg, prompt_file, preset))
+    prompt_template = _resolve_prompt_template(ns, config)
+
+    cwd = getattr(ns, "cwd", None)
+    attach_flag = getattr(ns, "attach", None)
+    attach = False if attach_flag is None else attach_flag
+
+    # Allow `ghpr e "custom prompt..."` when a single positional arg contains spaces.
+    if len(refs) == 1 and " " in refs[0] and not has_explicit_prompt:
+        res = launch_prompt_in_tmux(refs[0], config, cwd=cwd, attach=attach)
+        _print_launch_results([res], config.tmux_session, ns.output)
+        return 0
+
+    if not refs:
+        if not has_explicit_prompt:
+            raise FatalError("enqueue requires at least one PR ref or a custom prompt (-p).")
+        res = launch_prompt_in_tmux(prompt_template, config, cwd=cwd, attach=attach)
+        _print_launch_results([res], config.tmux_session, ns.output)
+        return 0
+
+    client = _create_client(config)
+    prs: list[PullRequest] = []
+    seen_urls: set[str] = set()
+    for ref in refs:
+        owner, repo, number = parse_pr_ref(ref, DEFAULT_CACHE_PATH)
+        pr = client.fetch_pr_by_ref(owner, repo, number)
+        if pr.url not in seen_urls:
+            seen_urls.add(pr.url)
+            prs.append(pr)
+
+    results = launch_prs_in_tmux(
+        prs,
+        config,
+        prompt_template=prompt_template,
+        cwd=cwd,
+        attach=attach,
+    )
+    _print_launch_results(results, config.tmux_session, ns.output)
+    return 0
+
+
 def _handle_launch(ns: argparse.Namespace, config: AppConfig) -> int:
+    if getattr(ns, "enqueue", False):
+        return _handle_enqueue(ns, config)
+
+    refs = list(getattr(ns, "refs", None) or [])
+    if not refs:
+        raise FatalError("launch requires at least one PR ref (or use -e/--enqueue with -p).")
+
     prompt_template = _resolve_prompt_template(ns, config)
     client = _create_client(config)
 
     prs: list[PullRequest] = []
     seen_urls: set[str] = set()
-    for ref in ns.refs:
+    for ref in refs:
         owner, repo, number = parse_pr_ref(ref, DEFAULT_CACHE_PATH)
         pr = client.fetch_pr_by_ref(owner, repo, number)
         if pr.url not in seen_urls:
@@ -562,6 +639,8 @@ def main(argv: list[str] | None = None) -> int:
             return _handle_view(ns, config)
         if cmd in ("launch", "review", "r"):
             return _handle_launch(ns, config)
+        if cmd in ("enqueue", "e"):
+            return _handle_enqueue(ns, config)
         if cmd in ("config", "c"):
             return _handle_config(ns, config)
         raise FatalError(f"Unknown command '{cmd}'.")

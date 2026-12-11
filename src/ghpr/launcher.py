@@ -146,6 +146,27 @@ def _build_harness_shell_cmd(
     return ["sh", "-c", _wrapper_script(norm), f"ghpr-{norm}", *args]
 
 
+def _list_session_window_names(tmux_bin: str, session_name: str) -> set[str]:
+    proc = subprocess.run(
+        [tmux_bin, "list-windows", "-t", f"={session_name}", "-F", "#{window_name}"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if proc.returncode != 0:
+        return set()
+    return {line.strip() for line in proc.stdout.splitlines() if line.strip()}
+
+
+def _next_prompt_window_name(existing_names: set[str]) -> str:
+    if "prompt" not in existing_names:
+        return "prompt"
+    idx = 2
+    while f"prompt-{idx}" in existing_names:
+        idx += 1
+    return f"prompt-{idx}"
+
+
 def _build_omp_shell_cmd(
     omp_bin: str,
     omp_args: list[str],
@@ -367,3 +388,106 @@ def launch_prs_in_tmux(
                 )
 
     return results
+
+
+def launch_prompt_in_tmux(
+    prompt: str,
+    config: AppConfig,
+    *,
+    cwd: str | None = None,
+    attach: bool = False,
+) -> LaunchResult:
+    harness, bin_cfg, harness_args, effective_cwd = resolve_harness_settings(
+        config,
+        cwd_override=cwd,
+    )
+    resolved_cwd = os.path.abspath(os.path.expanduser(effective_cwd))
+    if not os.path.isdir(resolved_cwd):
+        raise FatalError(f"Working directory '{resolved_cwd}' does not exist.")
+
+    tmux_bin = resolve_tmux_bin()
+    harness_bin = resolve_harness_bin(harness, bin_cfg)
+    session_name = config.tmux_session
+
+    cmd = _build_harness_shell_cmd(
+        harness,
+        harness_bin,
+        harness_args,
+        resolved_cwd,
+        prompt,
+    )
+
+    session_exists = _tmux_has_session(tmux_bin, session_name)
+    existing_names = _list_session_window_names(tmux_bin, session_name) if session_exists else set()
+    win_name = _next_prompt_window_name(existing_names)
+
+    if not session_exists:
+        proc = subprocess.run(
+            [
+                tmux_bin,
+                "new-session",
+                "-d",
+                "-P",
+                "-F",
+                "#{window_id}",
+                "-s",
+                session_name,
+                "-n",
+                win_name,
+                "-c",
+                resolved_cwd,
+                *cmd,
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+    else:
+        proc = subprocess.run(
+            [
+                tmux_bin,
+                "new-window",
+                "-d",
+                "-P",
+                "-F",
+                "#{window_id}",
+                "-t",
+                f"={session_name}:",
+                "-n",
+                win_name,
+                "-c",
+                resolved_cwd,
+                *cmd,
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+    if proc.returncode != 0:
+        raise FatalError(
+            f"Failed to open tmux window '{win_name}' in session '{session_name}': "
+            f"{proc.stderr.strip()}"
+        )
+    window_id = proc.stdout.strip()
+
+    if attach:
+        if os.environ.get("TMUX"):
+            subprocess.run(
+                [tmux_bin, "switch-client", "-t", f"={session_name}"],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+        else:
+            subprocess.run(
+                [tmux_bin, "attach-session", "-t", f"={session_name}"],
+                check=False,
+            )
+
+    return LaunchResult(
+        pr_url="",
+        window_id=window_id,
+        window_name=win_name,
+        status="launched",
+        harness=harness,
+    )
