@@ -43,6 +43,7 @@ Every subcommand and `config` action supports a single-character alias:
 | `ghpr launch <ref...>` | `review`, `r` | Launch review windows in `GHPRs` for one or more PRs |
 | `ghpr enqueue [ref...]` | `e`, `-e` | Open interactive `tmux` window(s) for PR ref(s) or custom prompt without attaching |
 | `ghpr config <action>` | `c` | Manage YAML configuration |
+| `ghpr worktree <action>` | `w` | Manage the git checkouts ghpr creates for PRs |
 
 ### `ghpr config` (`c`) Actions
 
@@ -52,6 +53,14 @@ Every subcommand and `config` action supports a single-character alias:
 - `edit` (`e`) — Open config file in `$VISUAL` / `$EDITOR`
 
 `path`, `init`, and `edit` work even when the config file contains invalid YAML.
+
+### `ghpr worktree` (`w`) Actions
+
+Each launched PR is checked out (detached HEAD) in a managed clone of its repository under `worktrees.root`. An extra `git worktree` is created only when every existing checkout of that repository is open in a ghpr `tmux` window or has local changes; it is deleted when its harness exits, unless it has local changes. A checkout with local changes is never moved to a new PR head.
+
+- `list` (`ls`, `l`) — List checkouts with a numbered index (default action)
+- `remove` (`rm`, `r`) `<target...>` — Remove by index from `list`, `owner/repo` (whole repository), or PR ref; removing `main` removes the whole repository (`-f` / `--force` to ignore local changes or open windows)
+- `prune` (`p`) — Delete repositories not used for a PR review for longer than `worktrees.prune_after` (`--dry-run`, `-f` / `--force`)
 
 ### Common Flags
 
@@ -67,7 +76,8 @@ Every subcommand and `config` action supports a single-character alias:
 | `--prompt-file PATH` | | Load prompt template from file |
 | `--preset NAME` | | Use named prompt preset from `prompts.presets` |
 | `--harness NAME` | `-H` | Agent harness (`omp`, `opencode`, `antigravity`/`agy`, `claude`) |
-| `--cwd DIR` | `-w` | Working directory for spawned harness windows (default: current directory) |
+| `--cwd DIR` | `-w` | Working directory for spawned harness windows (overrides managed checkouts) |
+| `--worktree` / `--no-worktree` | | Use managed PR checkouts or the working directory (default from config) |
 | `--session NAME` | `-s` | Target `tmux` session name (default: `GHPRs`) |
 | `--attach` / `--no-attach` | `-a` | Attach/switch to `tmux` session after launch |
 | `--enqueue` | `-e` | Open interactive `tmux` window(s) for PR ref(s) or custom prompt without attaching |
@@ -139,6 +149,12 @@ harness:
     claude:
       bin: "claude"
       # args: ["--model", "sonnet"]
+
+worktrees:
+  enabled: true
+  root: "~/.local/share/ghpr"  # clones in <root>/repos, extra worktrees in <root>/worktrees
+  clone_protocol: "ssh"        # ssh | https
+  prune_after: "14d"           # "14d", "12h", integer seconds, or "off"
 
 prompts:
   default: "Review this pull request: {url}"
