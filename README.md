@@ -2,45 +2,73 @@
 
 Interactive GitHub pull request reviewer CLI that fetches PRs awaiting your review, lets you browse/select them in a paginated `curses` TUI (or CLI subcommands), and launches dedicated `omp` windows inside a `GHPRs` `tmux` session.
 
-## Requirements
+## Getting Started
 
-- Python `>=3.12`
-- `tmux`
-- `omp` (configured via `omp_bin`, default `omp` in `PATH`)
-- GitHub authentication via one of:
-  - `GHPR_GITHUB_TOKEN`, `GH_TOKEN`, or `GITHUB_TOKEN`
-  - `github_token` in `~/.config/ghpr/config.yaml`
-  - `gh auth login` (`gh auth token` fallback)
+1. **Install `ghpr`** (requires Python `>=3.12`, `tmux`, and `omp` in `PATH`):
 
-## Installation
+   ```sh
+   uv tool install git+https://github.com/BarcoMasile/ghpr.git
+   # or via Homebrew:
+   brew install BarcoMasile/mrb/ghpr
+   ```
 
-With `uv`:
+2. **Authenticate with GitHub** (any of the following):
+   - Run `gh auth login` (`ghpr` uses `gh auth token` as fallback)
+   - Export `GH_TOKEN`, `GITHUB_TOKEN`, or `GHPR_GITHUB_TOKEN`
+   - Set `github_token` in `~/.config/ghpr/config.yaml`
 
-```sh
-uv tool install git+https://github.com/BarcoMasile/ghpr.git
-```
+3. **Initialize your config** (`~/.config/ghpr/config.yaml`):
 
-Or via Homebrew (`BarcoMasile/mrb` tap):
+   ```sh
+   ghpr config init
+   ```
 
-```sh
-brew install --HEAD BarcoMasile/mrb/ghpr
-```
+4. **Start reviewing**:
 
-## Quick Start
+   ```sh
+   ghpr
+   ```
 
-Initialize the YAML config (`~/.config/ghpr/config.yaml`):
+   Select one or more PRs with `Space`, inspect details with `v`, and press `Enter` (or `l`) to open each PR in its own `omp` window inside the `GHPRs` `tmux` session.
 
-```sh
-ghpr config init
-```
+## Commands
 
-Launch the interactive TUI:
+Every subcommand and `config` action supports a single-character alias:
 
-```sh
-ghpr
-```
+| Command | Aliases | Description |
+| --- | --- | --- |
+| `ghpr` / `ghpr tui` | `t` | Launch the interactive paginated TUI (default) |
+| `ghpr list` | `ls`, `l` | Print a paginated PR list (`--page N`) and update index cache |
+| `ghpr view <ref>` | `v` | Show PR details (`URL`, `owner/repo#num`, or cached index `1..N`) |
+| `ghpr launch <ref...>` | `review`, `r` | Launch `omp` windows in `GHPRs` for one or more PRs |
+| `ghpr config <action>` | `c` | Manage YAML configuration |
 
-### TUI Keybindings
+### `ghpr config` (`c`) Actions
+
+- `init` (`i`) — Create `~/.config/ghpr/config.yaml` (`-f` / `--force` to overwrite)
+- `show` (`s`) — Print effective configuration (`github_token` redacted)
+- `path` (`p`) — Print resolved config file path
+- `edit` (`e`) — Open config file in `$VISUAL` / `$EDITOR`
+
+### Common Flags
+
+| Flag | Short | Description |
+| --- | --- | ----------- |
+| `--config PATH` | `-c` | Override config file path (`$GHPR_CONFIG`) |
+| `--query QUERY` | `-q` | Override GitHub search query |
+| `--org ORG` | `-O` | Filter by GitHub organization (repeatable) |
+| `--repo OWNER/REPO` | `-r` | Filter by repository (repeatable) |
+| `--drafts` / `--no-drafts` | `-d` | Include or exclude draft PRs |
+| `--per-page N` | `-n` | PRs per page (default: `15`) |
+| `--prompt TEXT` | `-p` | Custom prompt template for `omp` |
+| `--prompt-file PATH` | | Load prompt template from file |
+| `--preset NAME` | | Use named prompt preset from `prompts:` |
+| `--cwd DIR` | `-w` | Working directory for spawned `omp` windows |
+| `--session NAME` | `-s` | Target `tmux` session name (default: `GHPRs`) |
+| `--attach` / `--no-attach` | `-a` | Attach/switch to `tmux` session after launch |
+| `--output text\|json` | `-o` | Output format (`text` or `json`) |
+
+## TUI Keybindings
 
 | Key | Action |
 | --- | ------ |
@@ -48,19 +76,13 @@ ghpr
 | `Space` | Toggle current PR |
 | `a` | Toggle all PRs on current page |
 | `A` | Clear all selections |
-| `n` / `p` / `←` / `→` / `PgDn` / `PgUp` | Next / previous page |
+| `n` / `p` / `←` / `→` / `PgDn` / `PgUp` | Next / previous page (prefetches 3 pages on start, +2 on last loaded page) |
 | `v` | View PR details (`j/k` scroll, `v`/`Esc`/`q` back) |
 | `r` | Refresh |
 | `Enter` / `l` | Launch `omp` in `tmux` for selected PRs |
 | `q` / `Esc` | Quit |
 
-## CLI Subcommands
-
-- `ghpr [flags]` / `ghpr tui` — Interactive paginated TUI (default)
-- `ghpr list [--page N] [--per-page N] [--output text|json]` — Print paginated PR list and cache indices
-- `ghpr view <ref>` — Show PR details (`URL`, `owner/repo#number`, or 1-based index from last `list`)
-- `ghpr launch <ref...>` — Launch `omp` windows in `GHPRs` for one or more PRs
-- `ghpr config init|show|path|edit` — Manage `~/.config/ghpr/config.yaml`
+Lists and TUI rows also display your review state (`YOU:APPROVE`, `YOU:REQUEST CHANGES`, `YOU:COMMENT`), other reviewers' count (`REV:<n>`), overall review decision (`APPROVED`, `CHANGES_REQUESTED`, `REVIEW_REQUIRED`), and CI status (`CI:<state>`). TUI auto-refresh defaults to `10m` (`auto_refresh` in config).
 
 ## Development
 
