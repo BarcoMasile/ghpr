@@ -13,9 +13,11 @@ from ghpr.config import (
     DEFAULT_TMUX_SESSION,
     build_app_config,
     load_config,
+    normalize_harness,
     parse_duration_seconds,
     render_prompt,
     resolve_config_path,
+    resolve_harness_settings,
     save_config,
 )
 from ghpr.errors import FatalError
@@ -74,6 +76,31 @@ def test_build_app_config_defaults_and_overrides():
     assert defaults.page_size == DEFAULT_PAGE_SIZE
     assert defaults.auto_refresh == "10m"
     assert defaults.auto_refresh_seconds == 600
+    assert defaults.harness == "omp"
+
+
+def test_normalize_and_resolve_harness_settings(tmp_path):
+    assert normalize_harness("agy") == "antigravity"
+    assert normalize_harness("claude-code") == "claude"
+    assert normalize_harness("OpenCode") == "opencode"
+
+    with pytest.raises(FatalError, match="Unsupported harness"):
+        normalize_harness("unknown-agent")
+
+    cfg = build_app_config(
+        {
+            "harness": "agy",
+            "harnesses": {
+                "antigravity": {"bin": "/opt/agy", "args": ["--mode", "plan"], "cwd": str(tmp_path)}
+            },
+            "harness_args": ["--model", "sonnet"],
+        }
+    )
+    h, bin_name, args, cwd = resolve_harness_settings(cfg)
+    assert h == "antigravity"
+    assert bin_name == "/opt/agy"
+    assert args == ["--mode", "plan", "--model", "sonnet"]
+    assert cwd == str(tmp_path)
 
 
 @pytest.mark.parametrize(

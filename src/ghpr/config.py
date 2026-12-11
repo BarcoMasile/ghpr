@@ -21,6 +21,19 @@ DEFAULT_PROMPT = "Review this pull request: {url}"
 DEFAULT_PAGE_SIZE = 15
 DEFAULT_AUTO_REFRESH = "10m"
 DEFAULT_AUTO_REFRESH_SECONDS = 600
+DEFAULT_HARNESS = "omp"
+SUPPORTED_HARNESSES = ("omp", "opencode", "antigravity", "claude")
+HARNESS_ALIASES = {
+    "agy": "antigravity",
+    "claude-code": "claude",
+    "claude_code": "claude",
+}
+HARNESS_DEFAULT_BINS = {
+    "omp": "omp",
+    "opencode": "opencode",
+    "antigravity": "agy",
+    "claude": "claude",
+}
 
 DEFAULT_CONFIG_TEMPLATE = """\
 # ghpr configuration
@@ -54,16 +67,35 @@ tmux_session: "GHPRs"
 # Automatically attach/switch to the tmux session after launching.
 auto_attach: true
 
-# Path or command name for the omp binary.
-omp_bin: "omp"
+# Agent harness to launch in tmux windows: omp, opencode, antigravity (or agy), claude.
+harness: "omp"
 
-# Working directory for spawned omp windows (defaults to current working directory).
-# omp_cwd: "~/workspace"
-
-# Extra CLI flags forwarded to omp before the prompt argument.
-# omp_args:
+# Optional override for the active harness binary path/command and extra CLI args.
+# harness_bin: "claude"
+# harness_cwd: "~/workspace"
+# harness_args:
 #   - "--model"
 #   - "sonnet"
+
+# Optional per-harness defaults (bin, cwd, args).
+# harnesses:
+#   omp:
+#     bin: "omp"
+#     args: ["--model", "sonnet"]
+#   opencode:
+#     bin: "opencode"
+#     args: ["--model", "anthropic/claude-sonnet-4-5"]
+#   antigravity:
+#     bin: "agy"
+#     args: ["--mode", "plan"]
+#   claude:
+#     bin: "claude"
+#     args: ["--model", "sonnet"]
+
+# Legacy omp-specific overrides (still supported when harness is "omp").
+omp_bin: "omp"
+# omp_cwd: "~/workspace"
+# omp_args: []
 
 # Default prompt template passed to omp.
 # Supported placeholders: {url}, {number}, {repo}, {title}, {author}, {base_ref}, {head_ref}
@@ -214,6 +246,45 @@ def parse_duration_seconds(value: Any, *, key: str = "auto_refresh") -> int | No
     return amount
 
 
+def normalize_harness(value: str) -> str:
+    cleaned = value.strip().lower()
+    resolved = HARNESS_ALIASES.get(cleaned, cleaned)
+    if resolved not in SUPPORTED_HARNESSES:
+        supported = ", ".join(SUPPORTED_HARNESSES)
+        raise FatalError(f"Unsupported harness '{value}'. Supported harnesses: {supported}.")
+    return resolved
+
+
+def _validate_harnesses_map(raw: dict[str, Any], key: str) -> dict[str, dict[str, Any]]:
+    if key not in raw or raw[key] is None:
+        return {}
+    val = raw[key]
+    if not isinstance(val, dict):
+        raise FatalError(f"Config key '{key}' must be a mapping of harness names to options.")
+    result: dict[str, dict[str, Any]] = {}
+    for name, opts in val.items():
+        if not isinstance(name, str) or not isinstance(opts, dict):
+            raise FatalError(f"Config key '{key}' must map harness names to option mappings.")
+        norm_name = normalize_harness(name)
+        entry: dict[str, Any] = {}
+        if "bin" in opts and opts["bin"] is not None:
+            if not isinstance(opts["bin"], str) or not opts["bin"].strip():
+                raise FatalError(f"Config '{key}.{name}.bin' must be a non-empty string.")
+            entry["bin"] = opts["bin"].strip()
+        if "cwd" in opts and opts["cwd"] is not None:
+            if not isinstance(opts["cwd"], str):
+                raise FatalError(f"Config '{key}.{name}.cwd' must be a string.")
+            if opts["cwd"].strip():
+                entry["cwd"] = opts["cwd"].strip()
+        if "args" in opts and opts["args"] is not None:
+            raw_args = opts["args"]
+            if not isinstance(raw_args, list) or not all(isinstance(a, str) for a in raw_args):
+                raise FatalError(f"Config '{key}.{name}.args' must be a list of strings.")
+            entry["args"] = [a.strip() for a in raw_args if a.strip()]
+        result[norm_name] = entry
+    return result
+
+
 def _validate_str_map(raw: dict[str, Any], key: str) -> dict[str, str]:
     if key not in raw or raw[key] is None:
         return {}
@@ -243,6 +314,11 @@ class AppConfig:
     auto_refresh_seconds: int | None = DEFAULT_AUTO_REFRESH_SECONDS
     tmux_session: str = DEFAULT_TMUX_SESSION
     auto_attach: bool = True
+    harness: str = DEFAULT_HARNESS
+    harness_bin: str | None = None
+    harness_cwd: str | None = None
+    harness_args: list[str] = field(default_factory=list)
+    harnesses: dict[str, dict[str, Any]] = field(default_factory=dict)
     omp_bin: str = "omp"
     omp_cwd: str | None = None
     omp_args: list[str] = field(default_factory=list)
@@ -261,6 +337,8 @@ def build_app_config(
     page_size: int | None = None,
     tmux_session: str | None = None,
     auto_attach: bool | None = None,
+    harness: str | None = None,
+    harness_bin: str | None = None,
     omp_cwd: str | None = None,
     prompt: str | None = None,
 ) -> AppConfig:
@@ -281,6 +359,11 @@ def build_app_config(
         _validate_str(raw, "tmux_session", DEFAULT_TMUX_SESSION).strip() or DEFAULT_TMUX_SESSION
     )
     cfg_auto_attach = _validate_bool(raw, "auto_attach", True)
+    cfg_harness = normalize_harness(_validate_str(raw, "harness", DEFAULT_HARNESS))
+    cfg_harness_bin = _validate_optional_str(raw, "harness_bin")
+    cfg_harness_cwd = _validate_optional_str(raw, "harness_cwd")
+    cfg_harness_args = _validate_str_list(raw, "harness_args")
+    cfg_harnesses = _validate_harnesses_map(raw, "harnesses")
     cfg_omp_bin = _validate_str(raw, "omp_bin", "omp").strip() or "omp"
     cfg_omp_cwd = _validate_optional_str(raw, "omp_cwd")
     cfg_omp_args = _validate_str_list(raw, "omp_args")
@@ -301,7 +384,9 @@ def build_app_config(
         cfg_session if tmux_session is None else (tmux_session.strip() or DEFAULT_TMUX_SESSION)
     )
     final_auto_attach = cfg_auto_attach if auto_attach is None else auto_attach
-    final_cwd = cfg_omp_cwd if omp_cwd is None else omp_cwd.strip()
+    final_harness = cfg_harness if harness is None else normalize_harness(harness)
+    final_harness_bin = cfg_harness_bin if harness_bin is None else (harness_bin.strip() or None)
+    final_cwd = (cfg_harness_cwd or cfg_omp_cwd) if omp_cwd is None else (omp_cwd.strip() or None)
     final_prompt = cfg_prompt if prompt is None else prompt
     if not final_prompt.strip():
         raise FatalError("Prompt template must not be empty.")
@@ -318,12 +403,48 @@ def build_app_config(
         auto_refresh_seconds=cfg_auto_refresh_seconds,
         tmux_session=final_session,
         auto_attach=final_auto_attach,
+        harness=final_harness,
+        harness_bin=final_harness_bin,
+        harness_cwd=final_cwd,
+        harness_args=cfg_harness_args,
+        harnesses=cfg_harnesses,
         omp_bin=cfg_omp_bin,
         omp_cwd=final_cwd,
         omp_args=cfg_omp_args,
         prompt=final_prompt,
         prompts=cfg_prompts,
     )
+
+
+def resolve_harness_settings(
+    config: AppConfig,
+    *,
+    cwd_override: str | None = None,
+) -> tuple[str, str, list[str], str]:
+    harness = normalize_harness(config.harness)
+    per_harness = config.harnesses.get(harness, {})
+
+    bin_name = (
+        config.harness_bin
+        or per_harness.get("bin")
+        or (config.omp_bin if harness == "omp" and config.omp_bin != "omp" else None)
+        or HARNESS_DEFAULT_BINS[harness]
+    )
+
+    args = [
+        *(per_harness.get("args") or []),
+        *config.harness_args,
+        *(config.omp_args if harness == "omp" and not config.harness_args else []),
+    ]
+
+    cwd = (
+        cwd_override
+        or config.harness_cwd
+        or per_harness.get("cwd")
+        or config.omp_cwd
+        or os.getcwd()
+    )
+    return harness, bin_name, args, cwd
 
 
 def render_prompt(template: str, pr: PullRequest) -> str:

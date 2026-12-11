@@ -9,17 +9,25 @@ import sys
 from dataclasses import dataclass
 from typing import Literal
 
-from ghpr.config import AppConfig, render_prompt
+from ghpr.config import (
+    HARNESS_DEFAULT_BINS,
+    AppConfig,
+    normalize_harness,
+    render_prompt,
+    resolve_harness_settings,
+)
 from ghpr.errors import FatalError
 from ghpr.github import PullRequest
 
-_OMP_WRAPPER_SCRIPT = (
-    '"$@" ; rc=$?; '
-    'if [ "$rc" -ne 0 ]; then '
-    'printf "\\n[ghpr] omp exited with status %s. Press Enter to close..." "$rc"; '
-    "read -r _; "
-    "fi"
-)
+
+def _wrapper_script(harness: str) -> str:
+    return (
+        '"$@" ; rc=$?; '
+        'if [ "$rc" -ne 0 ]; then '
+        f'printf "\\n[ghpr] {harness} exited with status %s. Press Enter to close..." "$rc"; '
+        "read -r _; "
+        "fi"
+    )
 
 
 @dataclass
@@ -28,6 +36,7 @@ class LaunchResult:
     window_id: str
     window_name: str
     status: Literal["launched", "already_open"]
+    harness: str = "omp"
 
 
 def resolve_tmux_bin() -> str:
@@ -39,22 +48,28 @@ def resolve_tmux_bin() -> str:
     return tmux_bin
 
 
-def resolve_omp_bin(omp_bin_cfg: str) -> str:
-    candidate = os.path.expanduser(omp_bin_cfg.strip() or "omp")
+def resolve_harness_bin(harness: str, bin_cfg: str | None = None) -> str:
+    norm_harness = normalize_harness(harness)
+    raw = (bin_cfg or "").strip() or HARNESS_DEFAULT_BINS[norm_harness]
+    candidate = os.path.expanduser(raw)
     if os.path.sep in candidate or (os.path.altsep and os.path.altsep in candidate):
         if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
             return candidate
         raise FatalError(
-            f"Configured omp binary '{omp_bin_cfg}' does not exist or is not executable."
+            f"Configured {norm_harness} binary '{raw}' does not exist or is not executable."
         )
 
     resolved = shutil.which(candidate)
     if not resolved:
         raise FatalError(
-            f"omp executable '{candidate}' not found in PATH. "
-            "Install omp or set 'omp_bin' in your ghpr config."
+            f"{norm_harness} executable '{candidate}' not found in PATH. "
+            f"Install {norm_harness} or configure 'harness_bin' / 'harnesses.{norm_harness}.bin'."
         )
     return resolved
+
+
+def resolve_omp_bin(omp_bin_cfg: str) -> str:
+    return resolve_harness_bin("omp", omp_bin_cfg)
 
 
 def format_window_name(pr: PullRequest, existing_names: set[str]) -> str:
@@ -106,20 +121,38 @@ def _existing_ghpr_windows(tmux_bin: str, session_name: str) -> dict[str, tuple[
     return windows
 
 
+def _build_harness_shell_cmd(
+    harness: str,
+    bin_path: str,
+    harness_args: list[str],
+    cwd: str,
+    prompt: str,
+) -> list[str]:
+    norm = normalize_harness(harness)
+    args = [bin_path, *harness_args]
+    if norm == "omp":
+        if (
+            os.path.realpath(cwd) == os.path.realpath(os.path.expanduser("~"))
+            and "--allow-home" not in harness_args
+        ):
+            args.append("--allow-home")
+        args.append(prompt)
+    elif norm == "opencode":
+        args.extend(["--prompt", prompt])
+    elif norm == "antigravity":
+        args.extend(["--prompt-interactive", prompt])
+    elif norm == "claude":
+        args.append(prompt)
+    return ["sh", "-c", _wrapper_script(norm), f"ghpr-{norm}", *args]
+
+
 def _build_omp_shell_cmd(
     omp_bin: str,
     omp_args: list[str],
     cwd: str,
     prompt: str,
 ) -> list[str]:
-    args = [omp_bin, *omp_args]
-    if (
-        os.path.realpath(cwd) == os.path.realpath(os.path.expanduser("~"))
-        and "--allow-home" not in omp_args
-    ):
-        args.append("--allow-home")
-    args.append(prompt)
-    return ["sh", "-c", _OMP_WRAPPER_SCRIPT, "ghpr-omp", *args]
+    return _build_harness_shell_cmd("omp", omp_bin, omp_args, cwd, prompt)
 
 
 def _configure_window(tmux_bin: str, window_id: str, pr_url: str) -> None:
@@ -141,18 +174,22 @@ def launch_prs_in_tmux(
     prs: list[PullRequest],
     config: AppConfig,
     prompt_template: str,
-    cwd: str,
+    cwd: str | None,
     attach: bool,
 ) -> list[LaunchResult]:
     if not prs:
         return []
 
-    resolved_cwd = os.path.abspath(os.path.expanduser(cwd))
+    harness, bin_cfg, harness_args, effective_cwd = resolve_harness_settings(
+        config,
+        cwd_override=cwd,
+    )
+    resolved_cwd = os.path.abspath(os.path.expanduser(effective_cwd))
     if not os.path.isdir(resolved_cwd):
         raise FatalError(f"Working directory '{resolved_cwd}' does not exist.")
 
     tmux_bin = resolve_tmux_bin()
-    omp_bin = resolve_omp_bin(config.omp_bin)
+    harness_bin = resolve_harness_bin(harness, bin_cfg)
     session_name = config.tmux_session
 
     session_exists = _tmux_has_session(tmux_bin, session_name)
@@ -174,6 +211,7 @@ def launch_prs_in_tmux(
                     window_id=win_id,
                     window_name=win_name,
                     status="already_open",
+                    harness=harness,
                 )
             )
             if first_window_id is None:
@@ -181,7 +219,13 @@ def launch_prs_in_tmux(
             continue
 
         rendered_prompt = render_prompt(prompt_template, pr)
-        cmd = _build_omp_shell_cmd(omp_bin, config.omp_args, resolved_cwd, rendered_prompt)
+        cmd = _build_harness_shell_cmd(
+            harness,
+            harness_bin,
+            harness_args,
+            resolved_cwd,
+            rendered_prompt,
+        )
 
         if prev is not None and prev[2]:
             # Reuse the existing dead-pane window via respawn-pane.
@@ -205,6 +249,7 @@ def launch_prs_in_tmux(
                     window_id=win_id,
                     window_name=win_name,
                     status="launched",
+                    harness=harness,
                 )
             )
             if first_window_id is None:
@@ -276,6 +321,7 @@ def launch_prs_in_tmux(
                 window_id=win_id,
                 window_name=win_name,
                 status="launched",
+                harness=harness,
             )
         )
         if first_window_id is None:

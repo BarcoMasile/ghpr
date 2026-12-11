@@ -56,6 +56,8 @@ _VALUE_FLAGS = {
     "--query",
     "-q",
     "--org",
+    "-O",
+    "--output",
     "-o",
     "--repo",
     "-r",
@@ -65,12 +67,13 @@ _VALUE_FLAGS = {
     "-p",
     "--prompt-file",
     "--preset",
+    "--harness",
+    "-H",
+    "--harness-bin",
     "--cwd",
     "-w",
     "--session",
     "-s",
-    "--output",
-    "-O",
 }
 
 
@@ -109,7 +112,16 @@ def _build_common_parser() -> argparse.ArgumentParser:
     common.add_argument("-p", "--prompt", help="Custom prompt template passed to omp.")
     common.add_argument("--prompt-file", help="Path to a file containing the prompt template.")
     common.add_argument("--preset", help="Named prompt preset from config 'prompts'.")
-    common.add_argument("-w", "--cwd", help="Working directory for spawned omp windows.")
+    common.add_argument(
+        "-H",
+        "--harness",
+        help="Agent harness to launch: omp, opencode, antigravity (agy), or claude.",
+    )
+    common.add_argument(
+        "--harness-bin",
+        help="Override executable path/name for the selected harness.",
+    )
+    common.add_argument("-w", "--cwd", help="Working directory for spawned harness windows.")
     common.add_argument("-s", "--session", help="Target tmux session name (default: GHPRs).")
     common.add_argument(
         "-a",
@@ -310,6 +322,8 @@ def _load_effective_config(ns: argparse.Namespace) -> AppConfig:
         page_size=getattr(ns, "per_page", None),
         tmux_session=getattr(ns, "session", None),
         auto_attach=getattr(ns, "attach", None),
+        harness=getattr(ns, "harness", None),
+        harness_bin=getattr(ns, "harness_bin", None),
         omp_cwd=getattr(ns, "cwd", None),
     )
 
@@ -333,6 +347,7 @@ def _print_launch_results(
                     "window_id": r.window_id,
                     "window_name": r.window_name,
                     "status": r.status,
+                    "harness": r.harness,
                 }
                 for r in results
             ],
@@ -342,7 +357,7 @@ def _print_launch_results(
 
     for res in results:
         verb = "Opened" if res.status == "launched" else "Already open"
-        print(f"{verb}: {session_name}:{res.window_name} ({res.pr_url})")
+        print(f"{verb} [{res.harness}]: {session_name}:{res.window_name} ({res.pr_url})")
 
 
 def _handle_tui(ns: argparse.Namespace, config: AppConfig) -> int:
@@ -352,7 +367,7 @@ def _handle_tui(ns: argparse.Namespace, config: AppConfig) -> int:
     if not selected:
         return 0
 
-    cwd = config.omp_cwd or os.getcwd()
+    cwd = getattr(ns, "cwd", None)
     attach_flag = getattr(ns, "attach", None)
     attach = config.auto_attach if attach_flag is None else attach_flag
     if ns.output == "json" and attach_flag is None:
@@ -444,7 +459,7 @@ def _handle_launch(ns: argparse.Namespace, config: AppConfig) -> int:
             seen_urls.add(pr.url)
             prs.append(pr)
 
-    cwd = config.omp_cwd or os.getcwd()
+    cwd = getattr(ns, "cwd", None)
     attach_flag = getattr(ns, "attach", None)
     if ns.output == "json" and attach_flag is None:
         attach = False

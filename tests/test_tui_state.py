@@ -78,6 +78,14 @@ def test_paginator_detail_and_refresh():
     assert state.status_message == "Refreshed."
 
 
+def test_paginator_cycle_harness():
+    state = PaginatorState.from_page(make_page([make_pr(1)]), page_size=15, harness="omp")
+    assert state.cycle_harness() == "opencode"
+    assert state.cycle_harness() == "antigravity"
+    assert state.cycle_harness() == "claude"
+    assert state.cycle_harness() == "omp"
+
+
 def test_paginator_prefetch_initial_3_and_next_2():
     pages = {
         None: make_page([make_pr(1)], total_count=6, has_next_page=True, end_cursor="C1"),

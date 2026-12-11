@@ -9,6 +9,7 @@ from conftest import make_pr
 
 from ghpr.config import AppConfig
 from ghpr.launcher import (
+    _build_harness_shell_cmd,
     _build_omp_shell_cmd,
     format_window_name,
     launch_prs_in_tmux,
@@ -37,6 +38,32 @@ def test_build_omp_shell_cmd_home_and_multiline_prompt():
 
     cmd_other = _build_omp_shell_cmd("/usr/bin/omp", [], "/tmp", "Review")
     assert "--allow-home" not in cmd_other
+
+
+def test_build_harness_shell_cmd_variants():
+    opencode_cmd = _build_harness_shell_cmd(
+        "opencode", "/usr/bin/opencode", ["--model", "m1"], "/tmp", "Review PR"
+    )
+    assert opencode_cmd[3] == "ghpr-opencode"
+    assert opencode_cmd[4:] == ["/usr/bin/opencode", "--model", "m1", "--prompt", "Review PR"]
+
+    agy_cmd = _build_harness_shell_cmd(
+        "antigravity", "/usr/bin/agy", ["--mode", "plan"], "/tmp", "Review PR"
+    )
+    assert agy_cmd[3] == "ghpr-antigravity"
+    assert agy_cmd[4:] == [
+        "/usr/bin/agy",
+        "--mode",
+        "plan",
+        "--prompt-interactive",
+        "Review PR",
+    ]
+
+    claude_cmd = _build_harness_shell_cmd(
+        "claude", "/usr/bin/claude", ["--model", "opus"], "/tmp", "Review PR"
+    )
+    assert claude_cmd[3] == "ghpr-claude"
+    assert claude_cmd[4:] == ["/usr/bin/claude", "--model", "opus", "Review PR"]
 
 
 def test_launch_prs_in_tmux_creates_session_skips_open_and_switches(monkeypatch, tmp_path):

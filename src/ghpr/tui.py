@@ -9,7 +9,7 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
-from ghpr.config import DEFAULT_CACHE_PATH, AppConfig
+from ghpr.config import DEFAULT_CACHE_PATH, SUPPORTED_HARNESSES, AppConfig
 from ghpr.errors import FatalError
 from ghpr.github import (
     GitHubClient,
@@ -37,9 +37,10 @@ class PaginatorState:
     status_message: str = ""
     viewer_login: str = ""
     page_size: int = 15
+    harness: str = "omp"
 
     @classmethod
-    def from_page(cls, page: PRPage, page_size: int) -> PaginatorState:
+    def from_page(cls, page: PRPage, page_size: int, *, harness: str = "omp") -> PaginatorState:
         return cls(
             loaded_pages=[list(page.items)],
             cursors=[page.end_cursor],
@@ -53,7 +54,17 @@ class PaginatorState:
             status_message="",
             viewer_login=page.viewer_login,
             page_size=max(1, page_size),
+            harness=harness,
         )
+
+    def cycle_harness(self) -> str:
+        try:
+            idx = SUPPORTED_HARNESSES.index(self.harness)
+            self.harness = SUPPORTED_HARNESSES[(idx + 1) % len(SUPPORTED_HARNESSES)]
+        except ValueError:
+            self.harness = SUPPORTED_HARNESSES[0]
+        self.status_message = f"Harness: {self.harness}"
+        return self.harness
 
     def current_page(self) -> list[PullRequest]:
         if 0 <= self.page_index < len(self.loaded_pages):
@@ -250,7 +261,7 @@ def _render_list_view(
     total_pages = max(1, math.ceil(state.total_count / max(1, state.page_size)))
     user_part = f"user:@{state.viewer_login}" if state.viewer_login else "user:@me"
     header = (
-        f" ghpr | {user_part} | "
+        f" ghpr | {user_part} | {state.harness} | "
         f"Page {state.page_index + 1}/{total_pages} ({state.total_count} PRs) | "
         f"Selected: {len(state.selected_urls)}"
     )
@@ -317,8 +328,8 @@ def _render_list_view(
         _safe_addstr(stdscr, status_y, 0, "─" * max_x, curses.A_DIM)
 
     footer = (
-        " j/k/↑/↓: move | Space: toggle | a: page | A: clear | "
-        "n/p/←/→: page | v: detail | r: refresh | Enter/l: launch | q: quit"
+        " j/k: move | Space: toggle | a: page | A: clear | "
+        "n/p: page | v: detail | h: harness | r: refresh | Enter/l: launch | q: quit"
     )
     _safe_addstr(stdscr, footer_y, 0, footer, attrs["footer"])
     stdscr.refresh()
@@ -463,6 +474,8 @@ def _tui_loop(
                 save_last_list_cache(state.current_page(), DEFAULT_CACHE_PATH)
         elif key == ord("v"):
             state.open_detail()
+        elif key == ord("h"):
+            state.cycle_harness()
         elif key == ord("r"):
             try:
                 state.refresh(fetcher)
@@ -506,9 +519,15 @@ def run_tui(
         return []
 
     save_last_list_cache(first_page.items, DEFAULT_CACHE_PATH)
-    state = PaginatorState.from_page(first_page, page_size=config.page_size)
+    state = PaginatorState.from_page(
+        first_page,
+        page_size=config.page_size,
+        harness=config.harness,
+    )
     try:
         state.prefetch_pages(_fetch, 2)
     except FatalError as exc:
         state.status_message = str(exc)
-    return curses.wrapper(_tui_loop, state, _fetch, config.auto_refresh_seconds)
+    selected = curses.wrapper(_tui_loop, state, _fetch, config.auto_refresh_seconds)
+    config.harness = state.harness
+    return selected
