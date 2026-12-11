@@ -40,7 +40,8 @@ Every subcommand and `config` action supports a single-character alias:
 | `ghpr` / `ghpr tui` | `t` | Launch the interactive paginated TUI (default) |
 | `ghpr list` | `ls`, `l` | Print a paginated PR list (`--page N`) and update index cache |
 | `ghpr view <ref>` | `v` | Show PR details (`URL`, `owner/repo#num`, or cached index `1..N`) |
-| `ghpr launch <ref...>` | `review`, `r` | Launch `omp` windows in `GHPRs` for one or more PRs |
+| `ghpr launch <ref...>` | `review`, `r` | Launch review windows in `GHPRs` for one or more PRs |
+| `ghpr enqueue [ref...]` | `e`, `-e` | Open interactive `tmux` window(s) for PR ref(s) or custom prompt without attaching |
 | `ghpr config <action>` | `c` | Manage YAML configuration |
 
 ### `ghpr config` (`c`) Actions
@@ -67,7 +68,21 @@ Every subcommand and `config` action supports a single-character alias:
 | `--cwd DIR` | `-w` | Working directory for spawned harness windows (default: current directory) |
 | `--session NAME` | `-s` | Target `tmux` session name (default: `GHPRs`) |
 | `--attach` / `--no-attach` | `-a` | Attach/switch to `tmux` session after launch |
+| `--enqueue` | `-e` | Open interactive `tmux` window(s) for PR ref(s) or custom prompt without attaching |
 | `--output text\|json` | `-o` | Output format (`text` or `json`) |
+
+### Enqueue (`ghpr e` / `ghpr enqueue` / `-e`)
+
+```sh
+# Open an interactive review window in GHPRs without attaching
+ghpr e acme/api#42
+
+# Open an interactive window with a custom prompt (with or without a PR ref)
+ghpr e acme/api#42 -p "Focus on concurrency and security: {url}"
+ghpr e -p "Audit unit tests in this repo"
+ghpr e "Audit unit tests in this repo"
+ghpr -e -H claude -p "Summarize recent changes"
+```
 
 ## TUI Keybindings
 
