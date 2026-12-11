@@ -5,6 +5,7 @@ from __future__ import annotations
 import curses
 import math
 import sys
+import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
@@ -17,7 +18,7 @@ from ghpr.github import (
     build_search_query,
     save_last_list_cache,
 )
-from ghpr.views import format_pr_detail_text
+from ghpr.views import format_pr_detail_text, format_review_state
 
 PageFetcher = Callable[[str | None], PRPage]
 
@@ -100,6 +101,21 @@ class PaginatorState:
         self.selected_urls.clear()
         self.status_message = "Cleared all selections."
 
+    def prefetch_pages(self, fetcher: PageFetcher, count: int) -> int:
+        fetched = 0
+        while fetched < count and self.has_next:
+            after = self.cursors[-1] if self.cursors else None
+            next_p = fetcher(after)
+            self.has_next = next_p.has_next_page
+            self.total_count = next_p.total_count
+            if not next_p.items:
+                self.has_next = False
+                break
+            self.loaded_pages.append(list(next_p.items))
+            self.cursors.append(next_p.end_cursor)
+            fetched += 1
+        return fetched
+
     def next_page(self, fetcher: PageFetcher) -> bool:
         if self.page_index + 1 < len(self.loaded_pages):
             self.page_index += 1
@@ -107,28 +123,25 @@ class PaginatorState:
             self.detail_open = False
             self.detail_scroll = 0
             self.status_message = ""
+            if self.page_index == len(self.loaded_pages) - 1 and self.has_next:
+                self.prefetch_pages(fetcher, 2)
             return True
 
         if not self.has_next:
             self.status_message = "Already on the last page."
             return False
 
-        after = self.cursors[-1] if self.cursors else None
-        next_p = fetcher(after)
-        self.has_next = next_p.has_next_page
-        self.total_count = next_p.total_count
-        if not next_p.items:
-            self.has_next = False
+        if self.prefetch_pages(fetcher, 1) == 0:
             self.status_message = "No more pull requests."
             return False
 
-        self.loaded_pages.append(list(next_p.items))
-        self.cursors.append(next_p.end_cursor)
         self.page_index += 1
         self.cursor_row = 0
         self.detail_open = False
         self.detail_scroll = 0
         self.status_message = ""
+        if self.has_next:
+            self.prefetch_pages(fetcher, 2)
         return True
 
     def prev_page(self) -> bool:
@@ -169,6 +182,7 @@ class PaginatorState:
         self.detail_open = False
         self.detail_scroll = 0
         self.status_message = "Refreshed."
+        self.prefetch_pages(fetcher, 2)
 
 
 def _clip(text: str, width: int) -> str:
@@ -270,6 +284,13 @@ def _render_list_view(
             badges: list[str] = []
             if pr.is_draft:
                 badges.append("DRAFT")
+            my_rev = format_review_state(pr.my_review_state)
+            if my_rev:
+                badges.append(f"YOU:{my_rev}")
+            if pr.other_reviews_count > 0:
+                badges.append(f"REV:{pr.other_reviews_count}")
+            if pr.review_decision:
+                badges.append(pr.review_decision)
             if pr.check_state:
                 badges.append(f"CI:{pr.check_state}")
             badge_str = f" [{' '.join(badges)}]" if badges else ""
@@ -354,13 +375,21 @@ def _tui_loop(
     stdscr: curses.window,
     state: PaginatorState,
     fetcher: PageFetcher,
+    auto_refresh_seconds: int | None = None,
 ) -> list[PullRequest]:
     try:
         curses.curs_set(0)
     except curses.error:
         pass
     stdscr.keypad(True)
+    if auto_refresh_seconds is not None and auto_refresh_seconds > 0:
+        stdscr.timeout(1000)
     attrs = _init_colors()
+    next_refresh_at = (
+        time.monotonic() + auto_refresh_seconds
+        if auto_refresh_seconds is not None and auto_refresh_seconds > 0
+        else None
+    )
 
     while True:
         max_y, _ = stdscr.getmaxyx()
@@ -373,6 +402,21 @@ def _tui_loop(
             _render_list_view(stdscr, state, attrs)
 
         key = stdscr.getch()
+        if key == -1:
+            if (
+                next_refresh_at is not None
+                and not state.detail_open
+                and time.monotonic() >= next_refresh_at
+            ):
+                try:
+                    state.refresh(fetcher)
+                    state.status_message = "Auto-refreshed."
+                    if state.current_page():
+                        save_last_list_cache(state.current_page(), DEFAULT_CACHE_PATH)
+                except FatalError as exc:
+                    state.status_message = str(exc)
+                next_refresh_at = time.monotonic() + auto_refresh_seconds  # type: ignore[operator]
+            continue
         if key == curses.KEY_RESIZE:
             continue
 
@@ -426,6 +470,8 @@ def _tui_loop(
                     save_last_list_cache(state.current_page(), DEFAULT_CACHE_PATH)
             except FatalError as exc:
                 state.status_message = str(exc)
+            if auto_refresh_seconds is not None and auto_refresh_seconds > 0:
+                next_refresh_at = time.monotonic() + auto_refresh_seconds
         elif key in (10, 13, curses.KEY_ENTER, ord("l")):
             if not state.selected_urls:
                 state.status_message = "No PRs selected — press Space to toggle, v to view"
@@ -461,4 +507,8 @@ def run_tui(
 
     save_last_list_cache(first_page.items, DEFAULT_CACHE_PATH)
     state = PaginatorState.from_page(first_page, page_size=config.page_size)
-    return curses.wrapper(_tui_loop, state, _fetch)
+    try:
+        state.prefetch_pages(_fetch, 2)
+    except FatalError as exc:
+        state.status_message = str(exc)
+    return curses.wrapper(_tui_loop, state, _fetch, config.auto_refresh_seconds)

@@ -61,6 +61,14 @@ fragment PRFields on PullRequest {
       }
     }
   }
+  latestReviews(first: 20) {
+    nodes {
+      author {
+        login
+      }
+      state
+    }
+  }
   commits(last: 1) {
     nodes {
       commit {
@@ -100,6 +108,9 @@ _FETCH_PR_QUERY = (
     _PR_FIELDS_FRAGMENT
     + """
 query FetchPullRequest($owner: String!, $name: String!, $number: Int!) {
+  viewer {
+    login
+  }
   repository(owner: $owner, name: $name) {
     pullRequest(number: $number) {
       ...PRFields
@@ -136,6 +147,8 @@ class PullRequest:
     labels: list[str]
     requested_reviewers: list[str]
     check_state: str | None
+    my_review_state: str | None = None
+    other_reviews_count: int = 0
 
 
 @dataclass
@@ -215,11 +228,12 @@ def build_search_query(
     return " ".join(tokens)
 
 
-def _parse_pr_node(node: dict[str, Any]) -> PullRequest:
+def _parse_pr_node(node: dict[str, Any], *, viewer_login: str = "") -> PullRequest:
     author_obj = node.get("author") or {}
     repo_obj = node.get("repository") or {}
     labels_nodes = (node.get("labels") or {}).get("nodes") or []
     review_req_nodes = (node.get("reviewRequests") or {}).get("nodes") or []
+    latest_review_nodes = (node.get("latestReviews") or {}).get("nodes") or []
     commit_nodes = (node.get("commits") or {}).get("nodes") or []
 
     requested_reviewers: list[str] = []
@@ -236,6 +250,22 @@ def _parse_pr_node(node: dict[str, Any]) -> PullRequest:
             requested_reviewers.append(f"team:{slug}")
         elif name:
             requested_reviewers.append(str(name))
+
+    my_review_state: str | None = None
+    other_reviews_count = 0
+    viewer_lower = viewer_login.lower() if viewer_login else ""
+    for rev in latest_review_nodes:
+        if not rev:
+            continue
+        rev_state = rev.get("state")
+        if not rev_state or rev_state == "PENDING":
+            continue
+        rev_author = ((rev.get("author") or {}).get("login") or "").lower()
+        if viewer_lower and rev_author == viewer_lower:
+            if my_review_state is None:
+                my_review_state = str(rev_state)
+        else:
+            other_reviews_count += 1
 
     check_state: str | None = None
     if commit_nodes:
@@ -267,6 +297,8 @@ def _parse_pr_node(node: dict[str, Any]) -> PullRequest:
         labels=[str(lbl["name"]) for lbl in labels_nodes if lbl and lbl.get("name")],
         requested_reviewers=requested_reviewers,
         check_state=check_state,
+        my_review_state=my_review_state,
+        other_reviews_count=other_reviews_count,
     )
 
 
@@ -347,7 +379,7 @@ class GitHubClient:
         nodes = search.get("nodes") or []
 
         items = [
-            _parse_pr_node(node)
+            _parse_pr_node(node, viewer_login=viewer_login)
             for node in nodes
             if isinstance(node, dict) and node.get("number") is not None
         ]
@@ -366,13 +398,14 @@ class GitHubClient:
             _FETCH_PR_QUERY,
             {"owner": owner, "name": repo, "number": number},
         )
+        viewer_login = str((data.get("viewer") or {}).get("login") or "")
         repo_data = data.get("repository")
         if not isinstance(repo_data, dict):
             raise FatalError(f"Repository '{owner}/{repo}' not found or not accessible.")
         pr_node = repo_data.get("pullRequest")
         if not isinstance(pr_node, dict) or pr_node.get("number") is None:
             raise FatalError(f"Pull request {owner}/{repo}#{number} not found.")
-        return _parse_pr_node(pr_node)
+        return _parse_pr_node(pr_node, viewer_login=viewer_login)
 
 
 def save_last_list_cache(

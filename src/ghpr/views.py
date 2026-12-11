@@ -30,7 +30,20 @@ def pr_to_dict(pr: PullRequest) -> dict[str, Any]:
         "labels": list(pr.labels),
         "requested_reviewers": list(pr.requested_reviewers),
         "check_state": pr.check_state,
+        "my_review_state": pr.my_review_state,
+        "other_reviews_count": pr.other_reviews_count,
     }
+
+
+def format_review_state(state: str | None) -> str | None:
+    if not state:
+        return None
+    mapping = {
+        "APPROVED": "APPROVE",
+        "CHANGES_REQUESTED": "REQUEST CHANGES",
+        "COMMENTED": "COMMENT",
+    }
+    return mapping.get(state, state)
 
 
 def _truncate(text: str, width: int) -> str:
@@ -63,6 +76,11 @@ def format_pr_list_text(
             badges.append("DRAFT")
         if pr.check_state:
             badges.append(f"CI:{pr.check_state}")
+        my_rev = format_review_state(pr.my_review_state)
+        if my_rev:
+            badges.append(f"YOU:{my_rev}")
+        if pr.other_reviews_count > 0:
+            badges.append(f"REV:{pr.other_reviews_count}")
         if pr.review_decision:
             badges.append(pr.review_decision)
         badge_str = f" [{' '.join(badges)}]" if badges else ""
@@ -81,6 +99,7 @@ def format_pr_detail_text(pr: PullRequest, width: int = 96) -> str:
     reviewers_str = (
         ", ".join(f"@{r}" for r in pr.requested_reviewers) if pr.requested_reviewers else "none"
     )
+    my_review = format_review_state(pr.my_review_state) or "none"
     review_decision = pr.review_decision or "PENDING"
     check_state = pr.check_state or "UNKNOWN"
 
@@ -94,6 +113,8 @@ def format_pr_detail_text(pr: PullRequest, width: int = 96) -> str:
         f"Branches:  {pr.head_ref} -> {pr.base_ref}",
         f"Changes:   +{pr.additions} / -{pr.deletions} · {pr.changed_files} files",
         f"Review:    {review_decision}",
+        f"My Review: {my_review}",
+        f"Others:    {pr.other_reviews_count}",
         f"Checks:    {check_state}",
         f"Labels:    {labels_str}",
         f"Reviewers: {reviewers_str}",

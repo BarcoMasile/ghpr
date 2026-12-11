@@ -115,6 +115,12 @@ def test_github_client_fetch_pr_page(monkeypatch):
                                 {"requestedReviewer": {"slug": "core"}},
                             ]
                         },
+                        "latestReviews": {
+                            "nodes": [
+                                {"author": {"login": "alice"}, "state": "COMMENTED"},
+                                {"author": {"login": "Marco"}, "state": "CHANGES_REQUESTED"},
+                            ]
+                        },
                         "commits": {
                             "nodes": [{"commit": {"statusCheckRollup": {"state": "SUCCESS"}}}]
                         },
@@ -137,6 +143,8 @@ def test_github_client_fetch_pr_page(monkeypatch):
     assert pr.labels == ["bug"]
     assert pr.requested_reviewers == ["marco", "team:core"]
     assert pr.check_state == "SUCCESS"
+    assert pr.my_review_state == "CHANGES_REQUESTED"
+    assert pr.other_reviews_count == 1
 
 
 def test_github_client_errors(monkeypatch):
