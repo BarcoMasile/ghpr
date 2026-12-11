@@ -89,6 +89,8 @@ Each launched PR is checked out (detached HEAD) in a managed clone of its reposi
 
 ### Enqueue (`ghpr e` / `ghpr enqueue` / `-e`)
 
+Enqueue opens review windows without leaving your current terminal, so you can queue PRs from a script or another `tmux` window. Each PR ref (URL, `owner/repo#number`, or an index from the last `ghpr list`) gets its own window in the `GHPRs` session, checked out like in the TUI, but ghpr does not attach to the session (pass `-a` to attach). If you give a prompt instead of a PR ref, ghpr opens a free-form harness window with that prompt.
+
 ![ghpr enqueue demo: list PRs, enqueue two, inspect and remove their checkouts](docs/demo-enqueue.gif)
 
 ```sh
