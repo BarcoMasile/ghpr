@@ -1,0 +1,44 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "ghpr"
+version = "0.1.0"
+description = "Interactive GitHub PR reviewer CLI launching omp sessions in tmux"
+license = "MIT"
+requires-python = ">=3.12"
+authors = [
+    { name = "Marco Basile", email = "bigfootbasile@gmail.com" },
+]
+dependencies = [
+    "PyYAML>=6.0",
+    "requests>=2.31",
+]
+
+[project.scripts]
+ghpr = "ghpr.cli:main"
+
+[project.urls]
+Homepage = "https://github.com/BarcoMasile/ghpr"
+Repository = "https://github.com/BarcoMasile/ghpr"
+Issues = "https://github.com/BarcoMasile/ghpr/issues"
+
+[dependency-groups]
+dev = [
+    "pytest>=8.0",
+    "ruff>=0.11",
+]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
