@@ -9,6 +9,7 @@ from conftest import make_page, make_pr
 
 from ghpr.cli import main, parse_args
 from ghpr.launcher import LaunchResult
+from ghpr.worktrees import SlotInfo, WorktreeAction
 
 
 def test_parse_args_routing():
@@ -59,6 +60,57 @@ def test_parse_args_routing():
     assert ns_bundled.command == "enqueue"
     assert ns_bundled.attach is True
     assert ns_bundled.refs == ["acme/api#4"]
+
+    ns_wt_rm = parse_args(["w", "r", "2", "-f"])
+    assert (ns_wt_rm.command, ns_wt_rm.worktree_action) == ("w", "r")
+    assert ns_wt_rm.targets == ["2"]
+    assert ns_wt_rm.force is True
+    assert parse_args(["worktree", "ls"]).worktree_action == "ls"
+    assert parse_args(["w", "p", "--dry-run"]).dry_run is True
+
+
+def test_cli_no_worktree_flag_overrides_config(tmp_path, capsys):
+    cfg_path = tmp_path / "cfg.yaml"
+    cfg_path.write_text("worktrees:\n  enabled: true\n", encoding="utf-8")
+    assert main(["-c", str(cfg_path), "--no-worktree", "config", "show", "-o", "json"]) == 0
+    assert json.loads(capsys.readouterr().out)["worktrees_enabled"] is False
+
+
+def test_cli_worktree_list_and_remove(monkeypatch, tmp_path, capsys):
+    root = tmp_path / "root"
+    cfg_path = tmp_path / "cfg.yaml"
+    cfg_path.write_text(f"worktrees:\n  root: {root}\n", encoding="utf-8")
+    slots = [
+        SlotInfo("acme/api", 1, str(root / "repos/acme/api"), 7, 1.0, False, False),
+        SlotInfo("acme/api", 2, str(root / "worktrees/acme/api/slot-2"), 9, None, True, False),
+    ]
+    monkeypatch.setattr("ghpr.cli.list_slots", lambda _root, repo=None: slots)
+    monkeypatch.setattr("ghpr.cli.list_live_ghpr_cwds", lambda _session: set())
+
+    assert main(["-c", str(cfg_path), "w", "ls", "-o", "json"]) == 0
+    items = json.loads(capsys.readouterr().out)["items"]
+    assert [(i["index"], i["slot"], i["pr"], i["dirty"]) for i in items] == [
+        (1, "main", 7, False),
+        (2, "slot-2", 9, True),
+    ]
+
+    assert main(["-c", str(cfg_path), "w", "rm", "9"]) == 2
+    assert "Worktree index 9 not found" in capsys.readouterr().err
+
+    seen: list[list] = []
+
+    def fake_remove(config, targets, *, busy_paths, force):
+        seen.append(targets)
+        return [WorktreeAction(t[0], "not_found", "") for t in targets]
+
+    monkeypatch.setattr("ghpr.cli.remove_targets", fake_remove)
+    assert main(["-c", str(cfg_path), "w", "rm", "acme/api"]) == 1
+    assert capsys.readouterr().out.strip() == "Not found: acme/api"
+
+    # Index 1 is the main slot (whole repo), index 2 an extra worktree.
+    assert main(["-c", str(cfg_path), "w", "rm", "1", "2"]) == 1
+    capsys.readouterr()
+    assert seen[-1] == [("acme/api", None), ("acme/api", 2)]
 
 
 def test_cli_config_actions_work_with_broken_yaml(tmp_path, capsys, monkeypatch):

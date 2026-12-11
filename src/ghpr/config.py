@@ -22,6 +22,11 @@ DEFAULT_PAGE_SIZE = 15
 DEFAULT_AUTO_REFRESH = "10m"
 DEFAULT_AUTO_REFRESH_SECONDS = 600
 DEFAULT_HARNESS = "omp"
+DEFAULT_WORKTREE_ROOT = "~/.local/share/ghpr"
+DEFAULT_CLONE_PROTOCOL = "ssh"
+CLONE_PROTOCOLS = ("ssh", "https")
+DEFAULT_PRUNE_AFTER = "14d"
+DEFAULT_PRUNE_AFTER_SECONDS = 14 * 86400
 SUPPORTED_HARNESSES = ("omp", "opencode", "antigravity", "claude")
 HARNESS_ALIASES = {
     "agy": "antigravity",
@@ -91,6 +96,17 @@ harness:
       bin: "claude"
       # args: ["--model", "sonnet"]
 
+worktrees:
+  # Check out each PR in a managed clone of its repository (extra git worktrees only when needed).
+  enabled: true
+  # Clones live in <root>/repos/<owner>/<repo>, extra worktrees in <root>/worktrees/<owner>/<repo>.
+  root: "~/.local/share/ghpr"
+  # Protocol used for the first clone: ssh or https.
+  clone_protocol: "ssh"
+  # 'ghpr worktree prune' deletes repositories not used for a PR review for this long
+  # ("14d", "12h", or "off").
+  prune_after: "14d"
+
 prompts:
   # Default prompt template passed to the active harness.
   # Supported placeholders: {url}, {number}, {repo}, {title}, {author}, {base_ref}, {head_ref}
@@ -105,7 +121,7 @@ prompts:
 
 _PLACEHOLDER_RE = re.compile(r"\{(url|number|repo|title|author|base_ref|head_ref)\}")
 _DURATION_RE = re.compile(
-    r"^(\d+)\s*(s|sec|secs|second|seconds|m|min|mins|minute|minutes|h|hr|hrs|hour|hours)?$"
+    r"^(\d+)\s*(s|sec|secs|second|seconds|m|min|mins|minute|minutes|h|hr|hrs|hour|hours|d|day|days)?$"
 )
 
 
@@ -201,13 +217,15 @@ def parse_duration_seconds(value: Any, *, key: str = "auto_refresh") -> int | No
         return None
     if isinstance(value, bool):
         raise FatalError(
-            f"Config key '{key}' must be a duration string (e.g. '10m', '30s') or integer seconds."
+            f"Config key '{key}' must be a duration string (e.g. '10m', '30s', '7d') "
+            "or integer seconds."
         )
     if isinstance(value, int):
         return value if value > 0 else None
     if not isinstance(value, str):
         raise FatalError(
-            f"Config key '{key}' must be a duration string (e.g. '10m', '30s') or integer seconds."
+            f"Config key '{key}' must be a duration string (e.g. '10m', '30s', '7d') "
+            "or integer seconds."
         )
 
     cleaned = value.strip().lower()
@@ -224,6 +242,8 @@ def parse_duration_seconds(value: Any, *, key: str = "auto_refresh") -> int | No
     unit = match.group(2) or "s"
     if amount <= 0:
         return None
+    if unit.startswith("d"):
+        return amount * 86400
     if unit.startswith("h"):
         return amount * 3600
     if unit.startswith("m"):
@@ -314,6 +334,11 @@ class AppConfig:
     harnesses: dict[str, dict[str, Any]] = field(default_factory=dict)
     prompt: str = DEFAULT_PROMPT
     prompts: dict[str, str] = field(default_factory=dict)
+    worktrees_enabled: bool = True
+    worktree_root: str = os.path.expanduser(DEFAULT_WORKTREE_ROOT)
+    clone_protocol: str = DEFAULT_CLONE_PROTOCOL
+    prune_after: str = DEFAULT_PRUNE_AFTER
+    prune_after_seconds: int | None = DEFAULT_PRUNE_AFTER_SECONDS
 
 
 def build_app_config(
@@ -329,12 +354,14 @@ def build_app_config(
     auto_attach: bool | None = None,
     harness: str | None = None,
     prompt: str | None = None,
+    worktrees: bool | None = None,
 ) -> AppConfig:
     gh_sec = _validate_section(raw, "github")
     tui_sec = _validate_section(raw, "tui")
     tmux_sec = _validate_section(raw, "tmux")
     h_sec = _validate_section(raw, "harness")
     prompts_sec = _validate_section(raw, "prompts")
+    wt_sec = _validate_section(raw, "worktrees")
 
     cfg_token = _validate_optional_str(gh_sec, "token")
     cfg_query = _validate_str(gh_sec, "query", DEFAULT_QUERY).strip() or DEFAULT_QUERY
@@ -363,6 +390,24 @@ def build_app_config(
     if not cfg_prompt.strip():
         raise FatalError("Config key 'prompts.default' must not be empty.")
     cfg_prompts = _validate_str_map(prompts_sec, "presets")
+
+    cfg_wt_enabled = _validate_bool(wt_sec, "enabled", True)
+    cfg_wt_root_raw = (
+        _validate_str(wt_sec, "root", DEFAULT_WORKTREE_ROOT).strip() or DEFAULT_WORKTREE_ROOT
+    )
+    cfg_wt_root = os.path.abspath(os.path.expanduser(cfg_wt_root_raw))
+    cfg_clone_protocol = (
+        _validate_str(wt_sec, "clone_protocol", DEFAULT_CLONE_PROTOCOL).strip().lower()
+    )
+    if cfg_clone_protocol not in CLONE_PROTOCOLS:
+        raise FatalError("Config key 'worktrees.clone_protocol' must be 'ssh' or 'https'.")
+    if "prune_after" in wt_sec and wt_sec["prune_after"] is not None:
+        raw_prune = wt_sec["prune_after"]
+        cfg_prune_after_seconds = parse_duration_seconds(raw_prune, key="worktrees.prune_after")
+        cfg_prune_after = str(raw_prune) if cfg_prune_after_seconds else "off"
+    else:
+        cfg_prune_after = DEFAULT_PRUNE_AFTER
+        cfg_prune_after_seconds = DEFAULT_PRUNE_AFTER_SECONDS
 
     final_page_size = cfg_page_size if page_size is None else page_size
     if final_page_size <= 0:
@@ -397,6 +442,11 @@ def build_app_config(
         harnesses=cfg_harnesses,
         prompt=final_prompt,
         prompts=cfg_prompts,
+        worktrees_enabled=cfg_wt_enabled if worktrees is None else worktrees,
+        worktree_root=cfg_wt_root,
+        clone_protocol=cfg_clone_protocol,
+        prune_after=cfg_prune_after,
+        prune_after_seconds=cfg_prune_after_seconds,
     )
 
 

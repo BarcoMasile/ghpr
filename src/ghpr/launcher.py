@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -16,13 +17,22 @@ from ghpr.config import (
     render_prompt,
     resolve_harness_settings,
 )
-from ghpr.errors import FatalError
+from ghpr.errors import FatalError, warn
 from ghpr.github import PullRequest
+from ghpr.worktrees import acquire_slot
 
 
-def _wrapper_script(harness: str) -> str:
+def _wrapper_script(harness: str, release_cmd: list[str] | None = None) -> str:
+    # `cd /` keeps the shell out of the worktree the release command deletes.
+    release = (
+        f"cd / ; if ! {shlex.join(release_cmd)}; then "
+        'printf "\\n[ghpr] Press Enter to close..."; read -r _; fi; '
+        if release_cmd
+        else ""
+    )
     return (
         '"$@" ; rc=$?; '
+        f"{release}"
         'if [ "$rc" -ne 0 ]; then '
         f'printf "\\n[ghpr] {harness} exited with status %s. Press Enter to close..." "$rc"; '
         "read -r _; "
@@ -37,6 +47,7 @@ class LaunchResult:
     window_name: str
     status: Literal["launched", "already_open"]
     harness: str = "omp"
+    cwd: str = ""
 
 
 def resolve_tmux_bin() -> str:
@@ -120,6 +131,8 @@ def _build_harness_shell_cmd(
     harness_args: list[str],
     cwd: str,
     prompt: str,
+    *,
+    release_cmd: list[str] | None = None,
 ) -> list[str]:
     norm = normalize_harness(harness)
     args = [bin_path, *harness_args]
@@ -137,7 +150,7 @@ def _build_harness_shell_cmd(
         args.append(f"--prompt-interactive={prompt}")
     elif norm == "claude":
         args.extend(["--", prompt])
-    return ["sh", "-c", _wrapper_script(norm), f"ghpr-{norm}", *args]
+    return ["sh", "-c", _wrapper_script(norm, release_cmd), f"ghpr-{norm}", *args]
 
 
 def _list_session_window_names(tmux_bin: str, session_name: str) -> set[str]:
@@ -161,9 +174,40 @@ def _next_prompt_window_name(existing_names: set[str]) -> str:
     return f"prompt-{idx}"
 
 
-def _configure_window(tmux_bin: str, window_id: str, pr_url: str) -> None:
+def _live_ghpr_cwds(tmux_bin: str, session_name: str) -> set[str]:
+    proc = subprocess.run(
+        [tmux_bin, "list-windows", "-t", f"={session_name}", "-F", "#{@ghpr_cwd}\t#{pane_dead}"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if proc.returncode != 0:
+        return set()
+    busy: set[str] = set()
+    for line in proc.stdout.splitlines():
+        cwd, _, pane_dead = line.partition("\t")
+        if cwd and pane_dead != "1":
+            busy.add(os.path.realpath(cwd))
+    return busy
+
+
+def list_live_ghpr_cwds(session_name: str) -> set[str]:
+    """Realpaths of directories used by live ghpr windows (older windows lack @ghpr_cwd)."""
+    tmux_bin = shutil.which("tmux")
+    if not tmux_bin or not _tmux_has_session(tmux_bin, session_name):
+        return set()
+    return _live_ghpr_cwds(tmux_bin, session_name)
+
+
+def _configure_window(tmux_bin: str, window_id: str, pr_url: str, cwd: str) -> None:
     subprocess.run(
         [tmux_bin, "set-window-option", "-t", window_id, "@ghpr_url", pr_url],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        check=False,
+    )
+    subprocess.run(
+        [tmux_bin, "set-window-option", "-t", window_id, "@ghpr_cwd", cwd],
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
         check=False,
@@ -245,6 +289,9 @@ def launch_prs_in_tmux(
     existing = _existing_ghpr_windows(tmux_bin, session_name) if session_exists else {}
     # All windows count, not only ghpr ones: manual or prompt windows must not share a name.
     existing_names = _list_session_window_names(tmux_bin, session_name) if session_exists else set()
+    # An explicit -w wins over managed checkouts.
+    use_worktrees = config.worktrees_enabled and cwd is None
+    busy = _live_ghpr_cwds(tmux_bin, session_name) if session_exists else set()
 
     results: list[LaunchResult] = []
     first_window_id: str | None = None
@@ -266,20 +313,46 @@ def launch_prs_in_tmux(
                 first_window_id = win_id
             continue
 
+        pr_cwd, release_cmd = resolved_cwd, None
+        if use_worktrees:
+            try:
+                outcome = acquire_slot(pr, config, busy)
+                pr_cwd = outcome.path
+                # Two PRs of the same repo in one launch must get different slots.
+                busy.add(os.path.realpath(pr_cwd))
+                if outcome.slot >= 2:
+                    release_cmd = [
+                        sys.executable,
+                        "-m",
+                        "ghpr",
+                        "-c",
+                        config.config_path,
+                        "worktree",
+                        "release",
+                        pr_cwd,
+                    ]
+                if outcome.action == "kept_dirty":
+                    warn(f"Worktree {pr_cwd} has local changes; not updated to the new PR head.")
+            except FatalError as exc:
+                warn(
+                    f"Worktree for {pr.repo}#{pr.number} unavailable ({exc}); using {resolved_cwd}."
+                )
+
         rendered_prompt = render_prompt(prompt_template, pr)
         cmd = _build_harness_shell_cmd(
             harness,
             harness_bin,
             harness_args,
-            resolved_cwd,
+            pr_cwd,
             rendered_prompt,
+            release_cmd=release_cmd,
         )
 
         if prev is not None and prev[2]:
             # Reuse the existing dead-pane window via respawn-pane.
             win_id, win_name, _ = prev
             proc = subprocess.run(
-                [tmux_bin, "respawn-pane", "-k", "-t", win_id, "-c", resolved_cwd, *cmd],
+                [tmux_bin, "respawn-pane", "-k", "-t", win_id, "-c", pr_cwd, *cmd],
                 capture_output=True,
                 text=True,
                 check=False,
@@ -289,7 +362,7 @@ def launch_prs_in_tmux(
                     f"Failed to respawn tmux window '{win_name}' in session '{session_name}': "
                     f"{proc.stderr.strip()}"
                 )
-            _configure_window(tmux_bin, win_id, pr.url)
+            _configure_window(tmux_bin, win_id, pr.url, pr_cwd)
             existing_names.add(win_name)
             results.append(
                 LaunchResult(
@@ -298,6 +371,7 @@ def launch_prs_in_tmux(
                     window_name=win_name,
                     status="launched",
                     harness=harness,
+                    cwd=pr_cwd,
                 )
             )
             if first_window_id is None:
@@ -319,7 +393,7 @@ def launch_prs_in_tmux(
                     "-n",
                     win_name,
                     "-c",
-                    resolved_cwd,
+                    pr_cwd,
                     *cmd,
                 ],
                 capture_output=True,
@@ -346,7 +420,7 @@ def launch_prs_in_tmux(
                     "-n",
                     win_name,
                     "-c",
-                    resolved_cwd,
+                    pr_cwd,
                     *cmd,
                 ],
                 capture_output=True,
@@ -360,7 +434,7 @@ def launch_prs_in_tmux(
                 )
             win_id = proc.stdout.strip().splitlines()[0].strip() if proc.stdout.strip() else ""
 
-        _configure_window(tmux_bin, win_id, pr.url)
+        _configure_window(tmux_bin, win_id, pr.url, pr_cwd)
         existing_names.add(win_name)
         existing[pr.url] = (win_id, win_name, False)
         results.append(
@@ -370,6 +444,7 @@ def launch_prs_in_tmux(
                 window_name=win_name,
                 status="launched",
                 harness=harness,
+                cwd=pr_cwd,
             )
         )
         if first_window_id is None:

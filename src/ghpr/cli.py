@@ -6,9 +6,11 @@ import argparse
 import dataclasses
 import json
 import os
+import re
 import shlex
 import subprocess
 import sys
+import time
 from typing import Any
 
 import yaml
@@ -22,7 +24,7 @@ from ghpr.config import (
     load_config,
     resolve_config_path,
 )
-from ghpr.errors import FatalError, emit_fatal
+from ghpr.errors import FatalError, emit_fatal, warn
 from ghpr.github import (
     GitHubClient,
     PRPage,
@@ -32,9 +34,26 @@ from ghpr.github import (
     resolve_github_token,
     save_last_list_cache,
 )
-from ghpr.launcher import LaunchResult, launch_prompt_in_tmux, launch_prs_in_tmux
+from ghpr.launcher import (
+    LaunchResult,
+    launch_prompt_in_tmux,
+    launch_prs_in_tmux,
+    list_live_ghpr_cwds,
+)
 from ghpr.tui import run_tui
 from ghpr.views import format_pr_detail_text, format_pr_list_text, pr_to_dict
+from ghpr.worktrees import (
+    WorktreeAction,
+    list_slots,
+    load_list_cache,
+    prune_repos,
+    release_slot,
+    remove_targets,
+    save_list_cache,
+    slot_label,
+)
+
+_REPO_SLUG_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 
 _SUBCOMMANDS = {
     "tui",
@@ -51,6 +70,8 @@ _SUBCOMMANDS = {
     "e",
     "config",
     "c",
+    "worktree",
+    "w",
 }
 _VALUE_FLAGS = {
     "--config",
@@ -122,6 +143,18 @@ def _build_common_parser() -> argparse.ArgumentParser:
         "-w",
         "--cwd",
         help="Working directory for spawned harness windows (default: current directory).",
+    )
+    common.add_argument(
+        "--worktree",
+        dest="worktree",
+        action="store_true",
+        help="Check out PRs in managed git worktrees (default from config).",
+    )
+    common.add_argument(
+        "--no-worktree",
+        dest="worktree",
+        action="store_false",
+        help="Open PR windows in the working directory instead of a managed checkout.",
     )
     common.add_argument("-s", "--session", help="Target tmux session name (default: GHPRs).")
     common.add_argument(
@@ -247,6 +280,58 @@ def build_parser() -> argparse.ArgumentParser:
         "edit", aliases=["e"], parents=[common], help="Open config file in $VISUAL/$EDITOR."
     )
 
+    wt_parser = subparsers.add_parser(
+        "worktree",
+        aliases=["w"],
+        parents=[common],
+        help="Manage git checkouts created by ghpr.",
+    )
+    wt_sub = wt_parser.add_subparsers(dest="worktree_action", metavar="ACTION")
+    wt_sub.add_parser(
+        "list",
+        aliases=["ls", "l"],
+        parents=[common],
+        help="List managed checkouts with a reusable index.",
+    )
+    rm_parser = wt_sub.add_parser(
+        "remove", aliases=["rm", "r"], parents=[common], help="Remove managed checkouts."
+    )
+    rm_parser.add_argument(
+        "targets",
+        nargs="+",
+        help=(
+            "Index from 'ghpr worktree list', owner/repo (whole repository), "
+            "or a PR ref (URL or owner/repo#number)."
+        ),
+    )
+    rm_parser.add_argument(
+        "-f",
+        "--force",
+        action="store_true",
+        help="Remove even with local changes or an open tmux window.",
+    )
+    prune_parser = wt_sub.add_parser(
+        "prune",
+        aliases=["p"],
+        parents=[common],
+        help="Delete repositories not used for a PR review for longer than worktrees.prune_after.",
+    )
+    prune_parser.add_argument(
+        "--dry-run", action="store_true", help="Show what would be removed without deleting."
+    )
+    prune_parser.add_argument(
+        "-f",
+        "--force",
+        action="store_true",
+        help="Prune even with local changes or an open tmux window.",
+    )
+    release_parser = wt_sub.add_parser(
+        "release",
+        parents=[common],
+        help="Release an extra worktree (run automatically when a harness exits).",
+    )
+    release_parser.add_argument("path", help="Worktree directory to release.")
+
     return parser
 
 
@@ -348,6 +433,7 @@ def _load_effective_config(ns: argparse.Namespace) -> AppConfig:
         tmux_session=getattr(ns, "session", None),
         auto_attach=getattr(ns, "attach", None),
         harness=getattr(ns, "harness", None),
+        worktrees=getattr(ns, "worktree", None),
     )
 
 
@@ -371,6 +457,7 @@ def _print_launch_results(
                     "window_name": r.window_name,
                     "status": r.status,
                     "harness": r.harness,
+                    "cwd": r.cwd,
                 }
                 for r in results
             ],
@@ -381,6 +468,8 @@ def _print_launch_results(
     for res in results:
         verb = "Opened" if res.status == "launched" else "Already open"
         suffix = f" ({res.pr_url})" if res.pr_url else ""
+        if res.status == "launched" and res.cwd:
+            suffix += f" in {res.cwd}"
         print(f"{verb} [{res.harness}]: {session_name}:{res.window_name}{suffix}")
 
 
@@ -628,6 +717,193 @@ def _handle_config(ns: argparse.Namespace) -> int:
     raise FatalError(f"Unknown config action '{action}'.")
 
 
+def _format_age(seconds: float | None) -> str:
+    if seconds is None:
+        return "-"
+    if seconds < 60:
+        return "just now"
+    if seconds < 3600:
+        return f"{int(seconds // 60)}m ago"
+    if seconds < 86400:
+        return f"{int(seconds // 3600)}h ago"
+    return f"{int(seconds // 86400)}d ago"
+
+
+def _format_table(header: list[str], rows: list[list[str]]) -> str:
+    widths = [max(len(r[i]) for r in [header, *rows]) for i in range(len(header))]
+    return "\n".join(
+        "  ".join(cell.ljust(w) for cell, w in zip(row, widths, strict=True)).rstrip()
+        for row in [header, *rows]
+    )
+
+
+def _print_worktree_actions(
+    actions: list[WorktreeAction], config: AppConfig, output_format: str, extra: dict[str, Any]
+) -> None:
+    if output_format == "json":
+        payload = {
+            **extra,
+            "results": [
+                {"target": a.target, "status": a.status, "path": a.path, "detail": a.detail}
+                for a in actions
+            ],
+        }
+        print(json.dumps(payload, indent=2, ensure_ascii=False))
+        return
+    for a in actions:
+        if a.status == "removed":
+            detail = f" ({a.detail})" if a.detail else ""
+            print(f"Removed {a.target}: {a.path}{detail}")
+        elif a.status == "would_remove":
+            print(f"Would remove {a.target}: {a.path} ({a.detail})")
+        elif a.status == "skipped_in_use":
+            print(f"Skipped {a.target}: open in tmux session {config.tmux_session} (use --force)")
+        elif a.status == "skipped_dirty":
+            where = f" in {a.detail}" if a.detail else ""
+            print(f"Skipped {a.target}: local changes{where} (use --force)")
+        else:
+            print(f"Not found: {a.target}")
+
+
+def _worktree_list(ns: argparse.Namespace, config: AppConfig) -> int:
+    root = config.worktree_root
+    slots = list_slots(root)
+    busy = list_live_ghpr_cwds(config.tmux_session)
+    save_list_cache(root, slots)
+    now = time.time()
+    if ns.output == "json":
+        items = [
+            {
+                "index": idx,
+                "repo": s.repo,
+                "slot": slot_label(s.slot),
+                "pr": s.pr,
+                "in_use": os.path.realpath(s.path) in busy,
+                "dirty": s.dirty,
+                "broken": s.broken,
+                "last_used": s.last_used,
+                "path": s.path,
+            }
+            for idx, s in enumerate(slots, start=1)
+        ]
+        print(json.dumps({"items": items}, indent=2, ensure_ascii=False))
+        return 0
+    if not slots:
+        print("No ghpr worktrees.")
+        return 0
+    rows: list[list[str]] = []
+    for idx, s in enumerate(slots, start=1):
+        flags = [
+            label
+            for label, on in (
+                ("in use", os.path.realpath(s.path) in busy),
+                ("dirty", s.dirty),
+                ("broken", s.broken),
+            )
+            if on
+        ]
+        rows.append(
+            [
+                str(idx),
+                s.repo,
+                slot_label(s.slot),
+                f"#{s.pr}" if s.pr is not None else "-",
+                ", ".join(flags) or "-",
+                _format_age(None if s.last_used is None else now - s.last_used),
+                s.path,
+            ]
+        )
+    print(_format_table(["#", "REPO", "SLOT", "PR", "STATUS", "LAST USED", "PATH"], rows))
+    return 0
+
+
+def _worktree_remove(ns: argparse.Namespace, config: AppConfig) -> int:
+    root = config.worktree_root
+    targets: list[tuple[str, int | None]] = []
+    missing: list[WorktreeAction] = []
+    for raw in ns.targets:
+        # Digits are worktree list indices here, never PR list indices.
+        if raw.isdigit():
+            idx = int(raw)
+            cache = load_list_cache(root)
+            if not 1 <= idx <= len(cache):
+                raise FatalError(f"Worktree index {idx} not found. Run 'ghpr worktree list' first.")
+            entry = cache[idx - 1]
+            targets.append((entry["repo"], None if entry["slot"] == 1 else entry["slot"]))
+        elif _REPO_SLUG_RE.match(raw):
+            targets.append((raw, None))
+        else:
+            owner, name, number = parse_pr_ref(raw, DEFAULT_CACHE_PATH)
+            repo = f"{owner}/{name}"
+            matches = [s.slot for s in list_slots(root, repo) if s.pr == number]
+            if not matches:
+                missing.append(WorktreeAction(f"{repo}#{number}", "not_found", ""))
+            else:
+                slot = min(matches)
+                targets.append((repo, None if slot == 1 else slot))
+    actions = missing + remove_targets(
+        config,
+        targets,
+        busy_paths=list_live_ghpr_cwds(config.tmux_session),
+        force=bool(ns.force),
+    )
+    _print_worktree_actions(actions, config, ns.output, {})
+    return 0 if all(a.status == "removed" for a in actions) else 1
+
+
+def _worktree_prune(ns: argparse.Namespace, config: AppConfig) -> int:
+    if config.prune_after_seconds is None:
+        if ns.output == "json":
+            print(json.dumps({"disabled": True, "results": []}, indent=2))
+        else:
+            print("Pruning disabled (worktrees.prune_after: off).")
+        return 0
+    actions = prune_repos(
+        config,
+        busy_paths=list_live_ghpr_cwds(config.tmux_session),
+        dry_run=bool(ns.dry_run),
+        force=bool(ns.force),
+    )
+    if ns.output != "json" and not actions:
+        print(f"Nothing to prune (threshold {config.prune_after}).")
+        return 0
+    _print_worktree_actions(
+        actions,
+        config,
+        ns.output,
+        {"dry_run": bool(ns.dry_run), "prune_after": config.prune_after},
+    )
+    return 0
+
+
+def _worktree_release(ns: argparse.Namespace, config: AppConfig) -> int:
+    status, info = release_slot(config, ns.path)
+    if status == "removed":
+        print(f"Released {ns.path}")
+        return 0
+    if status == "kept_dirty":
+        assert info is not None
+        warn(
+            f"Worktree {ns.path} has local changes; kept for {info.repo}#{info.pr}. "
+            "Remove it with 'ghpr worktree remove'."
+        )
+        return 1
+    return 0
+
+
+def _handle_worktree(ns: argparse.Namespace, config: AppConfig) -> int:
+    action = getattr(ns, "worktree_action", None) or "list"
+    if action in ("list", "ls", "l"):
+        return _worktree_list(ns, config)
+    if action in ("remove", "rm", "r"):
+        return _worktree_remove(ns, config)
+    if action in ("prune", "p"):
+        return _worktree_prune(ns, config)
+    if action == "release":
+        return _worktree_release(ns, config)
+    raise FatalError(f"Unknown worktree action '{action}'.")
+
+
 def main(argv: list[str] | None = None) -> int:
     raw_argv = list(sys.argv[1:] if argv is None else argv)
     output_format = _detect_output_format(raw_argv)
@@ -649,6 +925,8 @@ def main(argv: list[str] | None = None) -> int:
             return _handle_launch(ns, config)
         if cmd in ("enqueue", "e"):
             return _handle_enqueue(ns, config)
+        if cmd in ("worktree", "w"):
+            return _handle_worktree(ns, config)
         raise FatalError(f"Unknown command '{cmd}'.")
     except FatalError as exc:
         return emit_fatal(str(exc), output_format)

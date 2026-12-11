@@ -200,6 +200,7 @@ def test_normalize_and_resolve_harness_settings(monkeypatch, tmp_path):
         ("10m", 600),
         ("30s", 30),
         ("2h", 7200),
+        ("2d", 172800),
         ("45", 45),
         (120, 120),
         ("off", None),
@@ -225,11 +226,37 @@ def test_parse_duration_seconds(raw, expected):
         {"tmux": {"auto_attach": "no"}},
         {"prompts": {"presets": {"sec": 42}}},
         {"prompts": {"default": "   "}},
+        {"worktrees": {"clone_protocol": "ftp"}},
+        {"worktrees": {"prune_after": "soon"}},
     ],
 )
 def test_build_app_config_validation_errors(raw):
     with pytest.raises(FatalError):
         build_app_config(raw)
+
+
+def test_build_app_config_worktrees(tmp_path):
+    defaults = build_app_config({}, config_path="c")
+    assert defaults.worktrees_enabled is True
+    assert defaults.clone_protocol == "ssh"
+    assert defaults.prune_after_seconds == 1209600
+
+    custom = build_app_config(
+        {
+            "worktrees": {
+                "root": str(tmp_path / "wt"),
+                "clone_protocol": " HTTPS ",
+                "prune_after": "off",
+            }
+        },
+        config_path="c",
+    )
+    assert custom.worktree_root == str(tmp_path / "wt")
+    assert custom.clone_protocol == "https"
+    assert (custom.prune_after, custom.prune_after_seconds) == ("off", None)
+
+    disabled = build_app_config({"worktrees": {"enabled": True}}, config_path="c", worktrees=False)
+    assert disabled.worktrees_enabled is False
 
 
 def test_render_prompt_placeholders_and_literal_braces():

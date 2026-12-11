@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import shlex
 import subprocess
 from types import SimpleNamespace
 
@@ -17,6 +18,7 @@ from ghpr.launcher import (
     launch_prompt_in_tmux,
     launch_prs_in_tmux,
 )
+from ghpr.worktrees import WorktreeOutcome
 
 
 def test_format_window_name_disambiguation():
@@ -262,3 +264,113 @@ def test_launch_prs_in_tmux_skips_already_open_and_attaches_outside_tmux(monkeyp
     ]
     assert any(c[1] == "respawn-pane" and "@11" in c for c in calls)
     assert any(c[1] == "attach-session" and "=GHPRs" in c for c in calls)
+
+
+def _patch_new_session_tmux(monkeypatch, list_windows_out: str = "", session_exists=False):
+    calls: list[list[str]] = []
+
+    def fake_run(cmd, **_kwargs):
+        calls.append(list(cmd))
+        sub = cmd[1]
+        if sub == "has-session":
+            return subprocess.CompletedProcess(cmd, 0 if session_exists else 1)
+        if sub == "list-windows" and cmd[-1] == "#{@ghpr_cwd}\t#{pane_dead}":
+            return subprocess.CompletedProcess(cmd, 0, stdout=list_windows_out, stderr="")
+        if sub in ("new-session", "new-window"):
+            return subprocess.CompletedProcess(cmd, 0, stdout="@1\n", stderr="")
+        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+    monkeypatch.setattr("ghpr.launcher.resolve_tmux_bin", lambda: "/usr/bin/tmux")
+    monkeypatch.setattr("ghpr.launcher.resolve_harness_bin", lambda h, b=None: f"/usr/bin/{h}")
+    monkeypatch.setattr("ghpr.launcher.subprocess.run", fake_run)
+    return calls
+
+
+def _script_of(cmd: list[str]) -> str:
+    return cmd[cmd.index("sh") + 2]
+
+
+def test_launch_uses_extra_worktree_and_releases_it(monkeypatch, tmp_path):
+    wt = tmp_path / "root" / "worktrees" / "acme" / "api" / "slot-2"
+    wt.mkdir(parents=True)
+    monkeypatch.chdir(tmp_path)
+    calls = _patch_new_session_tmux(monkeypatch)
+    monkeypatch.setattr(
+        "ghpr.launcher.acquire_slot", lambda pr, cfg, busy: WorktreeOutcome(str(wt), 2, "created")
+    )
+
+    cfg = AppConfig(config_path="c.yaml")
+    results = launch_prs_in_tmux([make_pr(1)], cfg, "Review {url}", cwd=None, attach=False)
+
+    new_session = next(c for c in calls if c[1] == "new-session")
+    assert new_session[new_session.index("-c") + 1] == str(wt)
+    assert results[0].cwd == str(wt)
+    assert ["set-window-option", "-t", "@1", "@ghpr_cwd", str(wt)] == next(
+        c[1:] for c in calls if "@ghpr_cwd" in c
+    )
+    script = _script_of(new_session)
+    assert "worktree release" in script
+    assert shlex.quote(str(wt)) in script
+
+
+def test_launch_main_slot_has_no_release(monkeypatch, tmp_path):
+    clone = tmp_path / "root" / "repos" / "acme" / "api"
+    clone.mkdir(parents=True)
+    calls = _patch_new_session_tmux(monkeypatch)
+    monkeypatch.setattr(
+        "ghpr.launcher.acquire_slot",
+        lambda pr, cfg, busy: WorktreeOutcome(str(clone), 1, "updated"),
+    )
+
+    cfg = AppConfig(config_path="c.yaml")
+    launch_prs_in_tmux([make_pr(1)], cfg, "Review {url}", cwd=None, attach=False)
+    new_session = next(c for c in calls if c[1] == "new-session")
+    assert "worktree release" not in _script_of(new_session)
+
+
+def test_launch_falls_back_when_worktree_fails(monkeypatch, tmp_path, capsys):
+    monkeypatch.chdir(tmp_path)
+    calls = _patch_new_session_tmux(monkeypatch)
+
+    def boom(pr, cfg, busy):
+        raise FatalError("boom")
+
+    monkeypatch.setattr("ghpr.launcher.acquire_slot", boom)
+
+    cfg = AppConfig(config_path="c.yaml")
+    results = launch_prs_in_tmux([make_pr(1)], cfg, "Review {url}", cwd=None, attach=False)
+    new_session = next(c for c in calls if c[1] == "new-session")
+    assert new_session[new_session.index("-c") + 1] == str(tmp_path)
+    assert results[0].status == "launched"
+    assert "Worktree for acme/api#1 unavailable" in capsys.readouterr().err
+
+
+def test_launch_explicit_cwd_skips_worktrees(monkeypatch, tmp_path):
+    _patch_new_session_tmux(monkeypatch)
+
+    def unexpected(pr, cfg, busy):
+        raise AssertionError("acquire_slot must not run with an explicit cwd")
+
+    monkeypatch.setattr("ghpr.launcher.acquire_slot", unexpected)
+    cfg = AppConfig(config_path="c.yaml")
+    launch_prs_in_tmux([make_pr(1)], cfg, "Review {url}", cwd=str(tmp_path), attach=False)
+
+
+def test_launch_busy_set_ignores_dead_panes(monkeypatch, tmp_path):
+    dir_a = tmp_path / "a"
+    dir_b = tmp_path / "b"
+    dir_a.mkdir()
+    dir_b.mkdir()
+    _patch_new_session_tmux(
+        monkeypatch, list_windows_out=f"{dir_a}\t0\n{dir_b}\t1\n\t0\n", session_exists=True
+    )
+    seen: list[set[str]] = []
+
+    def fake_acquire(pr, cfg, busy):
+        seen.append(set(busy))
+        return WorktreeOutcome(str(dir_b), 1, "unchanged")
+
+    monkeypatch.setattr("ghpr.launcher.acquire_slot", fake_acquire)
+    cfg = AppConfig(config_path="c.yaml")
+    launch_prs_in_tmux([make_pr(1)], cfg, "Review {url}", cwd=None, attach=False)
+    assert seen == [{os.path.realpath(dir_a)}]
