@@ -6,12 +6,13 @@ import os
 import subprocess
 from types import SimpleNamespace
 
+import pytest
 from conftest import make_pr
 
 from ghpr.config import AppConfig
+from ghpr.errors import FatalError
 from ghpr.launcher import (
     _build_harness_shell_cmd,
-    _build_omp_shell_cmd,
     format_window_name,
     launch_prompt_in_tmux,
     launch_prs_in_tmux,
@@ -33,12 +34,21 @@ def test_format_window_name_disambiguation():
 
 def test_build_omp_shell_cmd_home_and_multiline_prompt():
     home = os.path.expanduser("~")
-    cmd_home = _build_omp_shell_cmd("/usr/bin/omp", ["--model", "sonnet"], home, "Line1\n'Line2'")
+    cmd_home = _build_harness_shell_cmd(
+        "omp", "/usr/bin/omp", ["--model", "sonnet"], home, "Line1\n'Line2'"
+    )
     assert cmd_home[0:2] == ["sh", "-c"]
     assert cmd_home[3] == "ghpr-omp"
-    assert cmd_home[4:] == ["/usr/bin/omp", "--model", "sonnet", "--allow-home", "Line1\n'Line2'"]
+    assert cmd_home[4:] == [
+        "/usr/bin/omp",
+        "--model",
+        "sonnet",
+        "--allow-home",
+        "--",
+        "Line1\n'Line2'",
+    ]
 
-    cmd_other = _build_omp_shell_cmd("/usr/bin/omp", [], "/tmp", "Review")
+    cmd_other = _build_harness_shell_cmd("omp", "/usr/bin/omp", [], "/tmp", "Review")
     assert "--allow-home" not in cmd_other
 
 
@@ -47,7 +57,7 @@ def test_build_harness_shell_cmd_variants():
         "opencode", "/usr/bin/opencode", ["--model", "m1"], "/tmp", "Review PR"
     )
     assert opencode_cmd[3] == "ghpr-opencode"
-    assert opencode_cmd[4:] == ["/usr/bin/opencode", "--model", "m1", "--prompt", "Review PR"]
+    assert opencode_cmd[4:] == ["/usr/bin/opencode", "--model", "m1", "--prompt=Review PR"]
 
     agy_cmd = _build_harness_shell_cmd(
         "antigravity", "/usr/bin/agy", ["--mode", "plan"], "/tmp", "Review PR"
@@ -57,15 +67,26 @@ def test_build_harness_shell_cmd_variants():
         "/usr/bin/agy",
         "--mode",
         "plan",
-        "--prompt-interactive",
-        "Review PR",
+        "--prompt-interactive=Review PR",
     ]
 
     claude_cmd = _build_harness_shell_cmd(
         "claude", "/usr/bin/claude", ["--model", "opus"], "/tmp", "Review PR"
     )
     assert claude_cmd[3] == "ghpr-claude"
-    assert claude_cmd[4:] == ["/usr/bin/claude", "--model", "opus", "Review PR"]
+    assert claude_cmd[4:] == ["/usr/bin/claude", "--model", "opus", "--", "Review PR"]
+
+
+def test_build_harness_shell_cmd_dash_prompt_is_not_a_flag():
+    prompt = "- check auth\n- check tests"
+    for harness, expected_tail in (
+        ("omp", ["--", prompt]),
+        ("claude", ["--", prompt]),
+        ("opencode", [f"--prompt={prompt}"]),
+        ("antigravity", [f"--prompt-interactive={prompt}"]),
+    ):
+        cmd = _build_harness_shell_cmd(harness, f"/usr/bin/{harness}", [], "/tmp", prompt)
+        assert cmd[-len(expected_tail) :] == expected_tail
 
 
 def test_launch_prompt_in_tmux_opens_window_without_attach(monkeypatch, tmp_path):
@@ -95,12 +116,42 @@ def test_launch_prompt_in_tmux_opens_window_without_attach(monkeypatch, tmp_path
     assert not any(c[1] in ("attach-session", "switch-client") for c in calls)
 
 
+def test_launch_prompt_in_tmux_attach_selects_window_and_reports_failure(monkeypatch, tmp_path):
+    calls: list[list[str]] = []
+
+    def fake_run(cmd, **_kwargs):
+        calls.append(list(cmd))
+        if cmd[1] == "has-session":
+            return SimpleNamespace(returncode=0, stdout="", stderr="")
+        if cmd[1] == "list-windows":
+            return SimpleNamespace(returncode=0, stdout="", stderr="")
+        if cmd[1] == "new-window":
+            return SimpleNamespace(returncode=0, stdout="@7\n", stderr="")
+        if cmd[1] == "display-message":
+            return SimpleNamespace(returncode=0, stdout="other\n", stderr="")
+        if cmd[1] == "switch-client":
+            return SimpleNamespace(returncode=1, stdout="", stderr="no client")
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr("ghpr.launcher.resolve_tmux_bin", lambda: "/usr/bin/tmux")
+    monkeypatch.setattr("ghpr.launcher.resolve_harness_bin", lambda h, b=None: f"/usr/bin/{h}")
+    monkeypatch.setattr("ghpr.launcher.subprocess.run", fake_run)
+    monkeypatch.setattr("ghpr.launcher.sys.stdout.isatty", lambda: True)
+    monkeypatch.setattr("ghpr.launcher.sys.stdin.isatty", lambda: True)
+    monkeypatch.setenv("TMUX", "/tmp/tmux-1000/default,123,0")
+
+    cfg = AppConfig(config_path="c.yaml", tmux_session="GHPRs")
+    with pytest.raises(FatalError, match="Failed to switch tmux client"):
+        launch_prompt_in_tmux("Audit", cfg, cwd=str(tmp_path), attach=True)
+    assert any(c[1] == "select-window" and "@7" in c for c in calls)
+
+
 def test_launch_prs_in_tmux_creates_session_skips_open_and_switches(monkeypatch, tmp_path):
     calls: list[list[str]] = []
     has_session_state = {"exists": False}
 
     monkeypatch.setattr("ghpr.launcher.resolve_tmux_bin", lambda: "/usr/bin/tmux")
-    monkeypatch.setattr("ghpr.launcher.resolve_omp_bin", lambda _: "/usr/bin/omp")
+    monkeypatch.setattr("ghpr.launcher.resolve_harness_bin", lambda h, b=None: f"/usr/bin/{h}")
     monkeypatch.setattr("ghpr.launcher.sys.stdout.isatty", lambda: True)
     monkeypatch.setattr("ghpr.launcher.sys.stdin.isatty", lambda: True)
     monkeypatch.setenv("TMUX", "/tmp/tmux-1000/default,123,0")
@@ -149,7 +200,7 @@ def test_launch_prs_in_tmux_skips_already_open_and_attaches_outside_tmux(monkeyp
     calls: list[list[str]] = []
 
     monkeypatch.setattr("ghpr.launcher.resolve_tmux_bin", lambda: "/usr/bin/tmux")
-    monkeypatch.setattr("ghpr.launcher.resolve_omp_bin", lambda _: "/usr/bin/omp")
+    monkeypatch.setattr("ghpr.launcher.resolve_harness_bin", lambda h, b=None: f"/usr/bin/{h}")
     monkeypatch.setattr("ghpr.launcher.sys.stdout.isatty", lambda: True)
     monkeypatch.setattr("ghpr.launcher.sys.stdin.isatty", lambda: True)
     monkeypatch.delenv("TMUX", raising=False)

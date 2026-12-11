@@ -78,6 +78,54 @@ def test_paginator_detail_and_refresh():
     assert state.status_message == "Refreshed."
 
 
+def test_next_page_keeps_navigation_when_read_ahead_fails():
+    pages = {
+        None: make_page([make_pr(1)], total_count=3, has_next_page=True, end_cursor="C1"),
+        "C1": make_page([make_pr(2)], total_count=3, has_next_page=True, end_cursor="C2"),
+    }
+
+    def fetcher(after):
+        if after in pages:
+            return pages[after]
+        raise FatalError("GitHub API request failed: offline")
+
+    state = PaginatorState.from_page(pages[None], page_size=1)
+    assert state.next_page(fetcher) is True
+    assert state.page_index == 1
+    assert state.current_pr() == make_pr(2)
+    assert "offline" in state.status_message
+
+
+def test_refresh_keeps_first_page_when_read_ahead_fails():
+    first = make_page([make_pr(9)], total_count=2, has_next_page=True, end_cursor="C1")
+
+    def fetcher(after):
+        if after is None:
+            return first
+        raise FatalError("GitHub API request failed: offline")
+
+    state = PaginatorState.from_page(make_page([make_pr(1)]), page_size=1)
+    state.refresh(fetcher)
+    assert state.current_pr() == make_pr(9)
+    assert "offline" in state.status_message
+
+
+def test_prefetch_stops_when_has_next_without_cursor():
+    calls: list[str | None] = []
+    first = make_page([make_pr(1)], total_count=5, has_next_page=True, end_cursor="C1")
+    no_cursor = make_page([make_pr(2)], total_count=5, has_next_page=True, end_cursor=None)
+
+    def fetcher(after):
+        calls.append(after)
+        return no_cursor
+
+    state = PaginatorState.from_page(first, page_size=1)
+    state.prefetch_pages(fetcher, 2)
+    assert calls == ["C1"]
+    assert len(state.loaded_pages) == 2
+    assert state.has_next is False
+
+
 def test_paginator_cycle_harness():
     state = PaginatorState.from_page(make_page([make_pr(1)]), page_size=15, harness="omp")
     assert state.cycle_harness() == "opencode"

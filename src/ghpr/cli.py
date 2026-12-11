@@ -110,9 +110,9 @@ def _build_common_parser() -> argparse.ArgumentParser:
         help="Exclude draft pull requests.",
     )
     common.add_argument("-n", "--per-page", type=int, help="Number of pull requests per page.")
-    common.add_argument("-p", "--prompt", help="Custom prompt template passed to omp.")
+    common.add_argument("-p", "--prompt", help="Custom prompt template passed to the harness.")
     common.add_argument("--prompt-file", help="Path to a file containing the prompt template.")
-    common.add_argument("--preset", help="Named prompt preset from config 'prompts'.")
+    common.add_argument("--preset", help="Named prompt preset from config 'prompts.presets'.")
     common.add_argument(
         "-H",
         "--harness",
@@ -158,7 +158,8 @@ def build_parser() -> argparse.ArgumentParser:
         prog="ghpr",
         parents=[common],
         description=(
-            "Browse paginated GitHub pull requests to review and launch omp sessions in tmux."
+            "Browse paginated GitHub pull requests to review and launch agent harness "
+            "sessions in tmux."
         ),
     )
     parser.add_argument("--version", action="version", version=f"ghpr {__version__}")
@@ -258,7 +259,9 @@ def _prepare_argv(argv: list[str]) -> list[str]:
             break
         if tok in ("-h", "--help", "--version"):
             return list(argv)
-        if tok in ("-e", "--enqueue"):
+        if tok == "--enqueue" or (
+            tok.startswith("-") and not tok.startswith("--") and "e" in tok[1:]
+        ):
             has_enqueue_flag = True
         if tok in _VALUE_FLAGS:
             idx += 2
@@ -573,33 +576,36 @@ def _resolve_editor_cmd() -> list[str]:
     return cmd
 
 
-def _handle_config(ns: argparse.Namespace, config: AppConfig) -> int:
+def _handle_config(ns: argparse.Namespace) -> int:
+    # path/init/edit must work even when the YAML is broken, so only `show` loads it.
     action = getattr(ns, "config_action", None)
     if not action:
         raise FatalError("Missing config action. Use one of: init, show, path, edit.")
+    config_path = resolve_config_path(getattr(ns, "config", None))
 
     if action in ("path", "p"):
         if ns.output == "json":
-            print(json.dumps({"path": config.config_path}, indent=2, ensure_ascii=False))
+            print(json.dumps({"path": config_path}, indent=2, ensure_ascii=False))
         else:
-            print(config.config_path)
+            print(config_path)
         return 0
 
     if action in ("init", "i"):
-        _write_config_template(config.config_path, force=bool(getattr(ns, "force", False)))
+        _write_config_template(config_path, force=bool(getattr(ns, "force", False)))
         if ns.output == "json":
             print(
                 json.dumps(
-                    {"path": config.config_path, "created": True},
+                    {"path": config_path, "created": True},
                     indent=2,
                     ensure_ascii=False,
                 )
             )
         else:
-            print(f"Created config: {config.config_path}")
+            print(f"Created config: {config_path}")
         return 0
 
     if action in ("show", "s"):
+        config = _load_effective_config(ns)
         data: dict[str, Any] = dataclasses.asdict(config)
         if data.get("github_token"):
             data["github_token"] = "***"
@@ -610,11 +616,11 @@ def _handle_config(ns: argparse.Namespace, config: AppConfig) -> int:
         return 0
 
     if action in ("edit", "e"):
-        if not os.path.exists(config.config_path):
-            _write_config_template(config.config_path, force=False)
+        if not os.path.exists(os.path.expanduser(config_path)):
+            _write_config_template(config_path, force=False)
         editor_cmd = _resolve_editor_cmd()
         try:
-            proc = subprocess.run([*editor_cmd, config.config_path], check=False)
+            proc = subprocess.run([*editor_cmd, os.path.expanduser(config_path)], check=False)
         except OSError as exc:
             raise FatalError(f"Failed to launch editor '{editor_cmd[0]}': {exc}") from exc
         return proc.returncode
@@ -628,9 +634,11 @@ def main(argv: list[str] | None = None) -> int:
     try:
         ns = parse_args(raw_argv)
         output_format = ns.output
-        config = _load_effective_config(ns)
-
         cmd = ns.command
+        if cmd in ("config", "c"):
+            return _handle_config(ns)
+
+        config = _load_effective_config(ns)
         if cmd in ("tui", "t"):
             return _handle_tui(ns, config)
         if cmd in ("list", "ls", "l"):
@@ -641,8 +649,6 @@ def main(argv: list[str] | None = None) -> int:
             return _handle_launch(ns, config)
         if cmd in ("enqueue", "e"):
             return _handle_enqueue(ns, config)
-        if cmd in ("config", "c"):
-            return _handle_config(ns, config)
         raise FatalError(f"Unknown command '{cmd}'.")
     except FatalError as exc:
         return emit_fatal(str(exc), output_format)

@@ -15,7 +15,7 @@ Interactive GitHub pull request reviewer CLI that fetches PRs awaiting your revi
 2. **Authenticate with GitHub** (any of the following):
    - Run `gh auth login` (`ghpr` uses `gh auth token` as fallback)
    - Export `GH_TOKEN`, `GITHUB_TOKEN`, or `GHPR_GITHUB_TOKEN`
-   - Set `github_token` in `~/.config/ghpr/config.yaml`
+   - Set `github.token` in `~/.config/ghpr/config.yaml`
 
 3. **Initialize your config** (`~/.config/ghpr/config.yaml`):
 
@@ -29,7 +29,7 @@ Interactive GitHub pull request reviewer CLI that fetches PRs awaiting your revi
    ghpr
    ```
 
-   Select one or more PRs with `Space`, inspect details with `v`, and press `Enter` (or `l`) to open each PR in its own `omp` window inside the `GHPRs` `tmux` session.
+   Select one or more PRs with `Space`, inspect details with `v`, and press `Enter` (or `l`) to open each PR in its own harness window (default `omp`, cycle with `h`) inside the `GHPRs` `tmux` session.
 
 ## Commands
 
@@ -47,9 +47,11 @@ Every subcommand and `config` action supports a single-character alias:
 ### `ghpr config` (`c`) Actions
 
 - `init` (`i`) — Create `~/.config/ghpr/config.yaml` (`-f` / `--force` to overwrite)
-- `show` (`s`) — Print effective configuration (`github_token` redacted)
+- `show` (`s`) — Print effective configuration (token redacted)
 - `path` (`p`) — Print resolved config file path
 - `edit` (`e`) — Open config file in `$VISUAL` / `$EDITOR`
+
+`path`, `init`, and `edit` work even when the config file contains invalid YAML.
 
 ### Common Flags
 
@@ -61,9 +63,9 @@ Every subcommand and `config` action supports a single-character alias:
 | `--repo OWNER/REPO` | `-r` | Filter by repository (repeatable) |
 | `--drafts` / `--no-drafts` | `-d` | Include or exclude draft PRs |
 | `--per-page N` | `-n` | PRs per page (default: `15`) |
-| `--prompt TEXT` | `-p` | Custom prompt template for `omp` |
+| `--prompt TEXT` | `-p` | Custom prompt template for the active harness |
 | `--prompt-file PATH` | | Load prompt template from file |
-| `--preset NAME` | | Use named prompt preset from `prompts:` |
+| `--preset NAME` | | Use named prompt preset from `prompts.presets` |
 | `--harness NAME` | `-H` | Agent harness (`omp`, `opencode`, `antigravity`/`agy`, `claude`) |
 | `--cwd DIR` | `-w` | Working directory for spawned harness windows (default: current directory) |
 | `--session NAME` | `-s` | Target `tmux` session name (default: `GHPRs`) |

@@ -117,7 +117,7 @@ class PaginatorState:
         while fetched < count and self.has_next:
             after = self.cursors[-1] if self.cursors else None
             next_p = fetcher(after)
-            self.has_next = next_p.has_next_page
+            self.has_next = bool(next_p.has_next_page and next_p.end_cursor)
             self.total_count = next_p.total_count
             if not next_p.items:
                 self.has_next = False
@@ -127,6 +127,15 @@ class PaginatorState:
             fetched += 1
         return fetched
 
+    def _prefetch_ahead(self, fetcher: PageFetcher) -> None:
+        """Best-effort read-ahead: failures only surface in the status line."""
+        if not self.has_next:
+            return
+        try:
+            self.prefetch_pages(fetcher, 2)
+        except FatalError as exc:
+            self.status_message = str(exc)
+
     def next_page(self, fetcher: PageFetcher) -> bool:
         if self.page_index + 1 < len(self.loaded_pages):
             self.page_index += 1
@@ -134,8 +143,8 @@ class PaginatorState:
             self.detail_open = False
             self.detail_scroll = 0
             self.status_message = ""
-            if self.page_index == len(self.loaded_pages) - 1 and self.has_next:
-                self.prefetch_pages(fetcher, 2)
+            if self.page_index == len(self.loaded_pages) - 1:
+                self._prefetch_ahead(fetcher)
             return True
 
         if not self.has_next:
@@ -151,8 +160,7 @@ class PaginatorState:
         self.detail_open = False
         self.detail_scroll = 0
         self.status_message = ""
-        if self.has_next:
-            self.prefetch_pages(fetcher, 2)
+        self._prefetch_ahead(fetcher)
         return True
 
     def prev_page(self) -> bool:
@@ -185,7 +193,7 @@ class PaginatorState:
         first = fetcher(None)
         self.loaded_pages = [list(first.items)]
         self.cursors = [first.end_cursor]
-        self.has_next = first.has_next_page
+        self.has_next = bool(first.has_next_page and first.end_cursor)
         self.total_count = first.total_count
         self.viewer_login = first.viewer_login or self.viewer_login
         self.page_index = 0
@@ -193,7 +201,7 @@ class PaginatorState:
         self.detail_open = False
         self.detail_scroll = 0
         self.status_message = "Refreshed."
-        self.prefetch_pages(fetcher, 2)
+        self._prefetch_ahead(fetcher)
 
 
 def _clip(text: str, width: int) -> str:
@@ -211,9 +219,6 @@ def _init_colors() -> dict[str, int]:
         "header": curses.A_BOLD,
         "selected": curses.A_BOLD,
         "cursor": curses.A_REVERSE,
-        "badge_draft": curses.A_DIM,
-        "badge_ok": curses.A_BOLD,
-        "badge_fail": curses.A_BOLD,
         "footer": curses.A_DIM,
         "status": curses.A_BOLD,
     }
@@ -225,12 +230,8 @@ def _init_colors() -> dict[str, int]:
         curses.init_pair(1, curses.COLOR_CYAN, -1)
         curses.init_pair(2, curses.COLOR_GREEN, -1)
         curses.init_pair(3, curses.COLOR_YELLOW, -1)
-        curses.init_pair(4, curses.COLOR_RED, -1)
         attrs["header"] = curses.color_pair(1) | curses.A_BOLD
         attrs["selected"] = curses.color_pair(2) | curses.A_BOLD
-        attrs["badge_draft"] = curses.color_pair(3)
-        attrs["badge_ok"] = curses.color_pair(2)
-        attrs["badge_fail"] = curses.color_pair(4)
         attrs["status"] = curses.color_pair(3) | curses.A_BOLD
     except curses.error:
         pass
@@ -524,10 +525,7 @@ def run_tui(
         page_size=config.page_size,
         harness=config.harness,
     )
-    try:
-        state.prefetch_pages(_fetch, 2)
-    except FatalError as exc:
-        state.status_message = str(exc)
+    state._prefetch_ahead(_fetch)
     selected = curses.wrapper(_tui_loop, state, _fetch, config.auto_refresh_seconds)
     config.harness = state.harness
     return selected

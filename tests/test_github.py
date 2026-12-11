@@ -36,6 +36,9 @@ def test_build_search_query():
     )
     assert q_drafts == "type:pr is:open org:acme"
 
+    q_draft_qualifier = build_search_query("is:open draft:true", [], [], include_drafts=False)
+    assert q_draft_qualifier == "is:pr is:open draft:true"
+
 
 def test_resolve_github_token_precedence(monkeypatch):
     monkeypatch.setenv("GHPR_GITHUB_TOKEN", "tok-ghpr")
@@ -164,6 +167,15 @@ def test_github_client_errors(monkeypatch):
     with pytest.raises(FatalError, match="Bad query"):
         client.fetch_pr_page("is:pr", 10)
 
+    for raw_errors in (["rate limited"], "rate limited"):
+        monkeypatch.setattr(
+            client.session,
+            "post",
+            lambda *a, _e=raw_errors, **kw: _mock_response(200, {"errors": _e}),
+        )
+        with pytest.raises(FatalError, match="rate limited"):
+            client.fetch_pr_page("is:pr", 10)
+
     monkeypatch.setattr(
         client.session,
         "post",
@@ -202,3 +214,29 @@ def test_parse_pr_ref_and_cache(tmp_path):
 
     with pytest.raises(FatalError, match="Invalid pull request reference"):
         parse_pr_ref("not-a-pr", cache_path)
+
+
+@pytest.mark.parametrize(
+    "entry",
+    [
+        {"repo": "", "number": None, "url": "1"},
+        {"repo": "/api", "number": 5, "url": ""},
+        {"repo": "acme/api", "number": True, "url": ""},
+    ],
+)
+def test_parse_pr_ref_malformed_cache_entry(tmp_path, entry):
+    import json
+
+    cache_path = tmp_path / "last_list.json"
+    cache_path.write_text(json.dumps([entry]), encoding="utf-8")
+    with pytest.raises(FatalError, match="malformed"):
+        parse_pr_ref("1", str(cache_path))
+
+
+def test_parse_pr_ref_cache_entry_falls_back_to_url(tmp_path):
+    import json
+
+    cache_path = tmp_path / "last_list.json"
+    entry = {"repo": "", "number": None, "url": "https://github.com/acme/api/pull/8"}
+    cache_path.write_text(json.dumps([entry]), encoding="utf-8")
+    assert parse_pr_ref("1", str(cache_path)) == ("acme", "api", 8)

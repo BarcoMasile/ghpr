@@ -55,6 +55,30 @@ def test_parse_args_routing():
     assert ns_flag_e.command == "enqueue"
     assert ns_flag_e.refs == ["acme/api#4"]
 
+    ns_bundled = parse_args(["-ae", "acme/api#4"])
+    assert ns_bundled.command == "enqueue"
+    assert ns_bundled.attach is True
+    assert ns_bundled.refs == ["acme/api#4"]
+
+
+def test_cli_config_actions_work_with_broken_yaml(tmp_path, capsys, monkeypatch):
+    cfg_path = tmp_path / "broken.yaml"
+    cfg_path.write_text("bad: [unclosed\n", encoding="utf-8")
+
+    assert main(["config", "path", "-c", str(cfg_path)]) == 0
+    assert capsys.readouterr().out.strip() == str(cfg_path)
+
+    monkeypatch.setenv("VISUAL", "true")
+    assert main(["config", "edit", "-c", str(cfg_path)]) == 0
+
+    assert main(["config", "show", "-c", str(cfg_path)]) == 2
+    assert "Invalid YAML" in capsys.readouterr().err
+
+    assert main(["config", "init", "--force", "-c", str(cfg_path)]) == 0
+    capsys.readouterr()
+    assert main(["config", "show", "-c", str(cfg_path), "-o", "json"]) == 0
+    assert json.loads(capsys.readouterr().out)["harness"] == "omp"
+
 
 def test_cli_enqueue_pr_and_custom_prompt_without_attach(monkeypatch, tmp_path, capsys):
     cfg_path = tmp_path / "cfg.yaml"

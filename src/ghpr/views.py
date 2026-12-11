@@ -97,7 +97,9 @@ def format_pr_detail_text(pr: PullRequest, width: int = 96) -> str:
     state_label = f"{pr.state} (DRAFT)" if pr.is_draft else pr.state
     labels_str = ", ".join(pr.labels) if pr.labels else "none"
     reviewers_str = (
-        ", ".join(f"@{r}" for r in pr.requested_reviewers) if pr.requested_reviewers else "none"
+        ", ".join(r if r.startswith("team:") else f"@{r}" for r in pr.requested_reviewers)
+        if pr.requested_reviewers
+        else "none"
     )
     my_review = format_review_state(pr.my_review_state) or "none"
     review_decision = pr.review_decision or "PENDING"

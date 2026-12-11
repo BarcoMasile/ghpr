@@ -18,7 +18,6 @@ from ghpr.config import (
     render_prompt,
     resolve_config_path,
     resolve_harness_settings,
-    save_config,
 )
 from ghpr.errors import FatalError
 
@@ -32,12 +31,13 @@ def test_resolve_config_path_precedence(monkeypatch, tmp_path):
     assert resolve_config_path(None).endswith(DEFAULT_CONFIG_PATH.lstrip("~"))
 
 
-def test_load_and_save_config(tmp_path):
+def test_load_config(tmp_path):
     cfg_path = tmp_path / "sub" / "config.yaml"
     assert load_config(str(cfg_path)) == {}
 
-    save_config(str(cfg_path), {"page_size": 25, "orgs": ["my-org"]})
-    assert load_config(str(cfg_path)) == {"page_size": 25, "orgs": ["my-org"]}
+    cfg_path.parent.mkdir()
+    cfg_path.write_text("tui:\n  page_size: 25\n", encoding="utf-8")
+    assert load_config(str(cfg_path)) == {"tui": {"page_size": 25}}
 
     cfg_path.write_text("", encoding="utf-8")
     assert load_config(str(cfg_path)) == {}
@@ -127,6 +127,32 @@ def test_build_app_config_nested_structure(monkeypatch, tmp_path):
     assert bin_name == "/opt/claude"
     assert args == ["--model", "opus"]
     assert cwd == str(tmp_path)
+
+
+@pytest.mark.parametrize("raw_value", ["off", "no", "false"])
+def test_unquoted_yaml_off_disables_auto_refresh(tmp_path, raw_value):
+    cfg_path = tmp_path / "c.yaml"
+    cfg_path.write_text(f"tui:\n  auto_refresh: {raw_value}\n", encoding="utf-8")
+    cfg = build_app_config(load_config(str(cfg_path)))
+    assert cfg.auto_refresh_seconds is None
+    assert cfg.auto_refresh == "off"
+
+
+def test_empty_harness_profile_is_accepted(tmp_path):
+    cfg_path = tmp_path / "c.yaml"
+    cfg_path.write_text("harness:\n  profiles:\n    omp:\n    claude:\n", encoding="utf-8")
+    cfg = build_app_config(load_config(str(cfg_path)))
+    assert cfg.harnesses == {"omp": {}, "claude": {}}
+
+
+def test_default_config_template_is_valid():
+    import yaml
+
+    from ghpr.config import DEFAULT_CONFIG_TEMPLATE
+
+    cfg = build_app_config(yaml.safe_load(DEFAULT_CONFIG_TEMPLATE))
+    assert cfg.harness == "omp"
+    assert cfg.auto_refresh_seconds == 600
 
 
 def test_normalize_and_resolve_harness_settings(monkeypatch, tmp_path):

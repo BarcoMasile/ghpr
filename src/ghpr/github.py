@@ -61,7 +61,7 @@ fragment PRFields on PullRequest {
       }
     }
   }
-  latestReviews(first: 20) {
+  latestReviews(first: 100) {
     nodes {
       author {
         login
@@ -187,7 +187,7 @@ def resolve_github_token(config: AppConfig) -> str:
 
     raise FatalError(
         "No GitHub authentication token found. Run 'gh auth login', export GH_TOKEN or "
-        "GITHUB_TOKEN, or set 'github_token' in your ghpr config."
+        "GITHUB_TOKEN, or set 'github.token' in your ghpr config."
     )
 
 
@@ -222,7 +222,8 @@ def build_search_query(
             tokens.append(term)
             lower_tokens.add(term.lower())
 
-    if not include_drafts and "is:draft" not in lower_tokens and "-is:draft" not in lower_tokens:
+    draft_qualifiers = {"is:draft", "-is:draft", "draft:true", "draft:false", "-draft:true"}
+    if not include_drafts and not lower_tokens & draft_qualifiers:
         tokens.append("-is:draft")
 
     return " ".join(tokens)
@@ -330,7 +331,7 @@ class GitHubClient:
             if status == 401:
                 raise FatalError(
                     "GitHub authentication failed (HTTP 401). "
-                    "Refresh your token via 'gh auth login' or update GH_TOKEN / github_token."
+                    "Refresh your token via 'gh auth login' or update GH_TOKEN / github.token."
                 ) from exc
             if status == 403:
                 detail = resp.text.strip()[:200] if resp is not None and resp.text else "Forbidden"
@@ -353,7 +354,7 @@ class GitHubClient:
         errors = payload.get("errors")
         if errors:
             messages = [
-                str(err.get("message") or err)
+                str(err.get("message") or err) if isinstance(err, dict) else str(err)
                 for err in (errors if isinstance(errors, list) else [errors])
             ]
             raise FatalError(f"GitHub GraphQL error: {'; '.join(messages)}")
@@ -481,13 +482,20 @@ def parse_pr_ref(ref: str, cache_path: str | None = None) -> tuple[str, str, int
         entry = cached[idx - 1]
         repo_full = str(entry.get("repo") or "")
         number = entry.get("number")
-        if "/" in repo_full and isinstance(number, int):
-            owner, repo = repo_full.split("/", 1)
+        owner, _, repo = repo_full.partition("/")
+        if (
+            owner
+            and repo
+            and isinstance(number, int)
+            and not isinstance(number, bool)
+            and number > 0
+        ):
             return owner, repo, number
-        url = str(entry.get("url") or "")
-        if url:
-            return parse_pr_ref(url, cache_path=cache_path)
-        raise FatalError(f"Cached entry #{idx} is malformed.")
+        cached_url_match = _PR_URL_RE.match(str(entry.get("url") or "").strip())
+        if cached_url_match:
+            owner, repo, num_str = cached_url_match.groups()
+            return owner, repo, int(num_str)
+        raise FatalError(f"Cached entry #{idx} is malformed. Run 'ghpr list' to refresh it.")
 
     raise FatalError(
         f"Invalid pull request reference '{ref}'. "

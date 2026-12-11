@@ -1,4 +1,4 @@
-"""tmux session and omp window launcher for ghpr."""
+"""tmux session and agent harness window launcher for ghpr."""
 
 from __future__ import annotations
 
@@ -68,10 +68,6 @@ def resolve_harness_bin(harness: str, bin_cfg: str | None = None) -> str:
     return resolved
 
 
-def resolve_omp_bin(omp_bin_cfg: str) -> str:
-    return resolve_harness_bin("omp", omp_bin_cfg)
-
-
 def format_window_name(pr: PullRequest, existing_names: set[str]) -> str:
     repo_short = pr.repo.split("/", 1)[1] if "/" in pr.repo else pr.repo
     candidate = f"{repo_short}#{pr.number}"
@@ -136,13 +132,14 @@ def _build_harness_shell_cmd(
             and "--allow-home" not in harness_args
         ):
             args.append("--allow-home")
-        args.append(prompt)
+        # "--" stops option parsing so prompts starting with "-" are not read as flags.
+        args.extend(["--", prompt])
     elif norm == "opencode":
-        args.extend(["--prompt", prompt])
+        args.append(f"--prompt={prompt}")
     elif norm == "antigravity":
-        args.extend(["--prompt-interactive", prompt])
+        args.append(f"--prompt-interactive={prompt}")
     elif norm == "claude":
-        args.append(prompt)
+        args.extend(["--", prompt])
     return ["sh", "-c", _wrapper_script(norm), f"ghpr-{norm}", *args]
 
 
@@ -167,15 +164,6 @@ def _next_prompt_window_name(existing_names: set[str]) -> str:
     return f"prompt-{idx}"
 
 
-def _build_omp_shell_cmd(
-    omp_bin: str,
-    omp_args: list[str],
-    cwd: str,
-    prompt: str,
-) -> list[str]:
-    return _build_harness_shell_cmd("omp", omp_bin, omp_args, cwd, prompt)
-
-
 def _configure_window(tmux_bin: str, window_id: str, pr_url: str) -> None:
     subprocess.run(
         [tmux_bin, "set-window-option", "-t", window_id, "@ghpr_url", pr_url],
@@ -189,6 +177,49 @@ def _configure_window(tmux_bin: str, window_id: str, pr_url: str) -> None:
         stderr=subprocess.DEVNULL,
         check=False,
     )
+
+
+def _attach_to_session(tmux_bin: str, session_name: str, window_id: str | None) -> None:
+    """Focus window_id and attach (outside tmux) or switch client (inside tmux)."""
+    if not (sys.stdout.isatty() and sys.stdin.isatty()):
+        return
+    if window_id:
+        subprocess.run(
+            [tmux_bin, "select-window", "-t", window_id],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            check=False,
+        )
+    if os.environ.get("TMUX"):
+        cur_proc = subprocess.run(
+            [tmux_bin, "display-message", "-p", "#{session_name}"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        current_session = cur_proc.stdout.strip() if cur_proc.returncode == 0 else ""
+        if current_session == session_name:
+            return
+        switch_proc = subprocess.run(
+            [tmux_bin, "switch-client", "-t", f"={session_name}"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if switch_proc.returncode != 0:
+            raise FatalError(
+                f"Failed to switch tmux client to '{session_name}': {switch_proc.stderr.strip()}"
+            )
+        return
+    attach_proc = subprocess.run(
+        [tmux_bin, "attach-session", "-t", f"={session_name}"],
+        check=False,
+    )
+    if attach_proc.returncode != 0:
+        raise FatalError(
+            f"Failed to attach to tmux session '{session_name}' "
+            f"(exit code {attach_proc.returncode})."
+        )
 
 
 def launch_prs_in_tmux(
@@ -348,44 +379,8 @@ def launch_prs_in_tmux(
         if first_window_id is None:
             first_window_id = win_id
 
-    if attach and sys.stdout.isatty() and sys.stdin.isatty():
-        if first_window_id:
-            subprocess.run(
-                [tmux_bin, "select-window", "-t", first_window_id],
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                check=False,
-            )
-        if os.environ.get("TMUX"):
-            cur_proc = subprocess.run(
-                [tmux_bin, "display-message", "-p", "#{session_name}"],
-                capture_output=True,
-                text=True,
-                check=False,
-            )
-            current_session = cur_proc.stdout.strip() if cur_proc.returncode == 0 else ""
-            if current_session != session_name:
-                switch_proc = subprocess.run(
-                    [tmux_bin, "switch-client", "-t", f"={session_name}"],
-                    capture_output=True,
-                    text=True,
-                    check=False,
-                )
-                if switch_proc.returncode != 0:
-                    raise FatalError(
-                        f"Failed to switch tmux client to '{session_name}': "
-                        f"{switch_proc.stderr.strip()}"
-                    )
-        else:
-            attach_proc = subprocess.run(
-                [tmux_bin, "attach-session", "-t", f"={session_name}"],
-                check=False,
-            )
-            if attach_proc.returncode != 0:
-                raise FatalError(
-                    f"Failed to attach to tmux session '{session_name}' "
-                    f"(exit code {attach_proc.returncode})."
-                )
+    if attach and results:
+        _attach_to_session(tmux_bin, session_name, first_window_id)
 
     return results
 
@@ -471,18 +466,7 @@ def launch_prompt_in_tmux(
     window_id = proc.stdout.strip()
 
     if attach:
-        if os.environ.get("TMUX"):
-            subprocess.run(
-                [tmux_bin, "switch-client", "-t", f"={session_name}"],
-                capture_output=True,
-                text=True,
-                check=False,
-            )
-        else:
-            subprocess.run(
-                [tmux_bin, "attach-session", "-t", f"={session_name}"],
-                check=False,
-            )
+        _attach_to_session(tmux_bin, session_name, window_id)
 
     return LaunchResult(
         pr_url="",

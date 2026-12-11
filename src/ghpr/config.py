@@ -149,19 +149,6 @@ def load_config(config_path: str) -> dict[str, Any]:
     return data
 
 
-def save_config(config_path: str, config: dict[str, Any]) -> None:
-    yaml = _import_yaml()
-    expanded = os.path.expanduser(config_path)
-    parent = os.path.dirname(os.path.abspath(expanded))
-    try:
-        if parent:
-            os.makedirs(parent, exist_ok=True)
-        with open(expanded, "w", encoding="utf-8") as fh:
-            yaml.safe_dump(config, fh, sort_keys=False, allow_unicode=True)
-    except OSError as exc:
-        raise FatalError(f"Unable to save config file '{expanded}': {exc}") from exc
-
-
 def _validate_str(raw: dict[str, Any], key: str, default: str) -> str:
     if key not in raw or raw[key] is None:
         return default
@@ -209,6 +196,9 @@ def _validate_str_list(raw: dict[str, Any], key: str) -> list[str]:
 
 
 def parse_duration_seconds(value: Any, *, key: str = "auto_refresh") -> int | None:
+    # Unquoted YAML `off`/`no`/`false` load as False: treat it as disabled.
+    if value is False:
+        return None
     if isinstance(value, bool):
         raise FatalError(
             f"Config key '{key}' must be a duration string (e.g. '10m', '30s') or integer seconds."
@@ -258,6 +248,8 @@ def _validate_harnesses_map(raw: dict[str, Any], key: str) -> dict[str, dict[str
         raise FatalError(f"Config key '{key}' must be a mapping of harness names to options.")
     result: dict[str, dict[str, Any]] = {}
     for name, opts in val.items():
+        if opts is None:
+            opts = {}
         if not isinstance(name, str) or not isinstance(opts, dict):
             raise FatalError(f"Config key '{key}' must map harness names to option mappings.")
         norm_name = normalize_harness(name)
