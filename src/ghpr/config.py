@@ -39,73 +39,68 @@ DEFAULT_CONFIG_TEMPLATE = """\
 # ghpr configuration
 # Location: ~/.config/ghpr/config.yaml (override via --config or $GHPR_CONFIG)
 
-# Optional explicit GitHub token (otherwise uses $GHPR_GITHUB_TOKEN, $GH_TOKEN,
-# $GITHUB_TOKEN, or `gh auth token`).
-# github_token: ""
+github:
+  # Optional explicit GitHub token (otherwise uses $GHPR_GITHUB_TOKEN, $GH_TOKEN,
+  # $GITHUB_TOKEN, or `gh auth token`).
+  # token: ""
 
-# GitHub search query used when listing pull requests.
-query: "is:pr is:open archived:false review-requested:@me"
+  # GitHub search query used when listing pull requests.
+  query: "is:pr is:open archived:false review-requested:@me"
 
-# Optional organization and repository filters appended to the query.
-# orgs:
-#   - my-org
-# repos:
-#   - my-org/my-repo
+  # Optional organization and repository filters appended to the query.
+  # orgs:
+  #   - my-org
+  # repos:
+  #   - my-org/my-repo
 
-# Include draft pull requests when listing (default: false).
-include_drafts: false
+  # Include draft pull requests when listing (default: false).
+  include_drafts: false
 
-# Number of pull requests fetched per page.
-page_size: 15
+tui:
+  # Number of pull requests fetched per page.
+  page_size: 15
 
-# Auto-refresh interval while in interactive TUI mode (e.g. "10m", "30s", "1h", or "off").
-auto_refresh: "10m"
+  # Auto-refresh interval in interactive TUI mode (e.g. "10m", "30s", "1h", or "off").
+  auto_refresh: "10m"
 
-# Target tmux session name for launched omp windows.
-tmux_session: "GHPRs"
+tmux:
+  # Target tmux session name for launched agent windows.
+  session: "GHPRs"
 
-# Automatically attach/switch to the tmux session after launching.
-auto_attach: true
+  # Automatically attach/switch to the tmux session after launching.
+  auto_attach: true
 
-# Agent harness to launch in tmux windows: omp, opencode, antigravity (or agy), claude.
-harness: "omp"
+harness:
+  # Default harness: omp, opencode, antigravity (or agy), claude.
+  default: "omp"
 
-# Optional override for the active harness binary path/command and extra CLI args.
-# harness_bin: "claude"
-# harness_cwd: "~/workspace"
-# harness_args:
-#   - "--model"
-#   - "sonnet"
+  # Per-harness defaults (bin, optional cwd, args).
+  # If cwd is omitted, sessions start in the directory where ghpr is invoked.
+  profiles:
+    omp:
+      bin: "omp"
+      # cwd: "~/workspace"
+      # args: ["--model", "sonnet"]
+    opencode:
+      bin: "opencode"
+      # args: ["--model", "anthropic/claude-sonnet-4-5"]
+    antigravity:
+      bin: "agy"
+      # args: ["--mode", "plan"]
+    claude:
+      bin: "claude"
+      # args: ["--model", "sonnet"]
 
-# Optional per-harness defaults (bin, cwd, args).
-# harnesses:
-#   omp:
-#     bin: "omp"
-#     args: ["--model", "sonnet"]
-#   opencode:
-#     bin: "opencode"
-#     args: ["--model", "anthropic/claude-sonnet-4-5"]
-#   antigravity:
-#     bin: "agy"
-#     args: ["--mode", "plan"]
-#   claude:
-#     bin: "claude"
-#     args: ["--model", "sonnet"]
+prompts:
+  # Default prompt template passed to the active harness.
+  # Supported placeholders: {url}, {number}, {repo}, {title}, {author}, {base_ref}, {head_ref}
+  # If {url} is omitted, the PR URL is automatically appended.
+  default: "Review this pull request: {url}"
 
-# Legacy omp-specific overrides (still supported when harness is "omp").
-omp_bin: "omp"
-# omp_cwd: "~/workspace"
-# omp_args: []
-
-# Default prompt template passed to omp.
-# Supported placeholders: {url}, {number}, {repo}, {title}, {author}, {base_ref}, {head_ref}
-# If {url} is omitted, the PR URL is automatically appended.
-prompt: "Review this pull request: {url}"
-
-# Named prompt presets selectable with --preset <name>.
-# prompts:
-#   security: "Perform a security-focused review of {url} ({repo}#{number}: {title})"
-#   quick: "Summarize risks and test gaps for {url}"
+  # Named prompt presets selectable with --preset <name>.
+  # presets:
+  #   security: "Perform a security-focused review of {url} ({repo}#{number}: {title})"
+  #   quick: "Summarize risks and test gaps for {url}"
 """
 
 _PLACEHOLDER_RE = re.compile(r"\{(url|number|repo|title|author|base_ref|head_ref)\}")
@@ -285,6 +280,15 @@ def _validate_harnesses_map(raw: dict[str, Any], key: str) -> dict[str, dict[str
     return result
 
 
+def _validate_section(raw: dict[str, Any], key: str) -> dict[str, Any]:
+    if key not in raw or raw[key] is None:
+        return {}
+    val = raw[key]
+    if not isinstance(val, dict):
+        raise FatalError(f"Config section '{key}' must be a YAML mapping.")
+    return val
+
+
 def _validate_str_map(raw: dict[str, Any], key: str) -> dict[str, str]:
     if key not in raw or raw[key] is None:
         return {}
@@ -315,13 +319,7 @@ class AppConfig:
     tmux_session: str = DEFAULT_TMUX_SESSION
     auto_attach: bool = True
     harness: str = DEFAULT_HARNESS
-    harness_bin: str | None = None
-    harness_cwd: str | None = None
-    harness_args: list[str] = field(default_factory=list)
     harnesses: dict[str, dict[str, Any]] = field(default_factory=dict)
-    omp_bin: str = "omp"
-    omp_cwd: str | None = None
-    omp_args: list[str] = field(default_factory=list)
     prompt: str = DEFAULT_PROMPT
     prompts: dict[str, str] = field(default_factory=dict)
 
@@ -338,39 +336,41 @@ def build_app_config(
     tmux_session: str | None = None,
     auto_attach: bool | None = None,
     harness: str | None = None,
-    harness_bin: str | None = None,
-    omp_cwd: str | None = None,
     prompt: str | None = None,
 ) -> AppConfig:
-    cfg_token = _validate_optional_str(raw, "github_token")
-    cfg_query = _validate_str(raw, "query", DEFAULT_QUERY).strip() or DEFAULT_QUERY
-    cfg_orgs = _validate_str_list(raw, "orgs")
-    cfg_repos = _validate_str_list(raw, "repos")
-    cfg_drafts = _validate_bool(raw, "include_drafts", False)
-    cfg_page_size = _validate_positive_int(raw, "page_size", DEFAULT_PAGE_SIZE)
-    if "auto_refresh" in raw and raw["auto_refresh"] is not None:
-        raw_refresh = raw["auto_refresh"]
+    gh_sec = _validate_section(raw, "github")
+    tui_sec = _validate_section(raw, "tui")
+    tmux_sec = _validate_section(raw, "tmux")
+    h_sec = _validate_section(raw, "harness")
+    prompts_sec = _validate_section(raw, "prompts")
+
+    cfg_token = _validate_optional_str(gh_sec, "token")
+    cfg_query = _validate_str(gh_sec, "query", DEFAULT_QUERY).strip() or DEFAULT_QUERY
+    cfg_orgs = _validate_str_list(gh_sec, "orgs")
+    cfg_repos = _validate_str_list(gh_sec, "repos")
+    cfg_drafts = _validate_bool(gh_sec, "include_drafts", False)
+
+    cfg_page_size = _validate_positive_int(tui_sec, "page_size", DEFAULT_PAGE_SIZE)
+    if "auto_refresh" in tui_sec and tui_sec["auto_refresh"] is not None:
+        raw_refresh = tui_sec["auto_refresh"]
         cfg_auto_refresh_seconds = parse_duration_seconds(raw_refresh, key="auto_refresh")
         cfg_auto_refresh = str(raw_refresh) if cfg_auto_refresh_seconds else "off"
     else:
         cfg_auto_refresh = DEFAULT_AUTO_REFRESH
         cfg_auto_refresh_seconds = DEFAULT_AUTO_REFRESH_SECONDS
+
     cfg_session = (
-        _validate_str(raw, "tmux_session", DEFAULT_TMUX_SESSION).strip() or DEFAULT_TMUX_SESSION
+        _validate_str(tmux_sec, "session", DEFAULT_TMUX_SESSION).strip() or DEFAULT_TMUX_SESSION
     )
-    cfg_auto_attach = _validate_bool(raw, "auto_attach", True)
-    cfg_harness = normalize_harness(_validate_str(raw, "harness", DEFAULT_HARNESS))
-    cfg_harness_bin = _validate_optional_str(raw, "harness_bin")
-    cfg_harness_cwd = _validate_optional_str(raw, "harness_cwd")
-    cfg_harness_args = _validate_str_list(raw, "harness_args")
-    cfg_harnesses = _validate_harnesses_map(raw, "harnesses")
-    cfg_omp_bin = _validate_str(raw, "omp_bin", "omp").strip() or "omp"
-    cfg_omp_cwd = _validate_optional_str(raw, "omp_cwd")
-    cfg_omp_args = _validate_str_list(raw, "omp_args")
-    cfg_prompt = _validate_str(raw, "prompt", DEFAULT_PROMPT)
+    cfg_auto_attach = _validate_bool(tmux_sec, "auto_attach", True)
+
+    cfg_harness = normalize_harness(_validate_str(h_sec, "default", DEFAULT_HARNESS))
+    cfg_harnesses = _validate_harnesses_map(h_sec, "profiles")
+
+    cfg_prompt = _validate_str(prompts_sec, "default", DEFAULT_PROMPT)
     if not cfg_prompt.strip():
-        raise FatalError("Config key 'prompt' must not be empty.")
-    cfg_prompts = _validate_str_map(raw, "prompts")
+        raise FatalError("Config key 'prompts.default' must not be empty.")
+    cfg_prompts = _validate_str_map(prompts_sec, "presets")
 
     final_page_size = cfg_page_size if page_size is None else page_size
     if final_page_size <= 0:
@@ -385,8 +385,6 @@ def build_app_config(
     )
     final_auto_attach = cfg_auto_attach if auto_attach is None else auto_attach
     final_harness = cfg_harness if harness is None else normalize_harness(harness)
-    final_harness_bin = cfg_harness_bin if harness_bin is None else (harness_bin.strip() or None)
-    final_cwd = (cfg_harness_cwd or cfg_omp_cwd) if omp_cwd is None else (omp_cwd.strip() or None)
     final_prompt = cfg_prompt if prompt is None else prompt
     if not final_prompt.strip():
         raise FatalError("Prompt template must not be empty.")
@@ -404,13 +402,7 @@ def build_app_config(
         tmux_session=final_session,
         auto_attach=final_auto_attach,
         harness=final_harness,
-        harness_bin=final_harness_bin,
-        harness_cwd=final_cwd,
-        harness_args=cfg_harness_args,
         harnesses=cfg_harnesses,
-        omp_bin=cfg_omp_bin,
-        omp_cwd=final_cwd,
-        omp_args=cfg_omp_args,
         prompt=final_prompt,
         prompts=cfg_prompts,
     )
@@ -423,27 +415,9 @@ def resolve_harness_settings(
 ) -> tuple[str, str, list[str], str]:
     harness = normalize_harness(config.harness)
     per_harness = config.harnesses.get(harness, {})
-
-    bin_name = (
-        config.harness_bin
-        or per_harness.get("bin")
-        or (config.omp_bin if harness == "omp" and config.omp_bin != "omp" else None)
-        or HARNESS_DEFAULT_BINS[harness]
-    )
-
-    args = [
-        *(per_harness.get("args") or []),
-        *config.harness_args,
-        *(config.omp_args if harness == "omp" and not config.harness_args else []),
-    ]
-
-    cwd = (
-        cwd_override
-        or config.harness_cwd
-        or per_harness.get("cwd")
-        or config.omp_cwd
-        or os.getcwd()
-    )
+    bin_name = per_harness.get("bin") or HARNESS_DEFAULT_BINS[harness]
+    args = list(per_harness.get("args") or [])
+    cwd = cwd_override or per_harness.get("cwd") or os.getcwd()
     return harness, bin_name, args, cwd
 
 

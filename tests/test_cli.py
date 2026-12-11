@@ -62,7 +62,10 @@ def test_cli_config_init_path_show(tmp_path, capsys):
     assert main(["config", "path", "--config", str(cfg_path)]) == 0
     assert capsys.readouterr().out.strip() == str(cfg_path)
 
-    cfg_path.write_text('github_token: "secret-token"\npage_size: 8\n', encoding="utf-8")
+    cfg_path.write_text(
+        'github:\n  token: "secret-token"\ntui:\n  page_size: 8\n',
+        encoding="utf-8",
+    )
     assert main(["config", "show", "--config", str(cfg_path), "--output", "json"]) == 0
     shown = json.loads(capsys.readouterr().out)
     assert shown["github_token"] == "***"
@@ -72,7 +75,7 @@ def test_cli_config_init_path_show(tmp_path, capsys):
 def test_cli_list_view_and_launch(monkeypatch, tmp_path, capsys):
     cfg_path = tmp_path / "ghpr.yaml"
     cfg_path.write_text(
-        'prompts:\n  sec: "Security review {url}"\n',
+        'prompts:\n  presets:\n    sec: "Security review {url}"\n',
         encoding="utf-8",
     )
     cache_path = str(tmp_path / "last_list.json")

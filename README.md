@@ -64,8 +64,7 @@ Every subcommand and `config` action supports a single-character alias:
 | `--prompt-file PATH` | | Load prompt template from file |
 | `--preset NAME` | | Use named prompt preset from `prompts:` |
 | `--harness NAME` | `-H` | Agent harness (`omp`, `opencode`, `antigravity`/`agy`, `claude`) |
-| `--harness-bin BIN` | | Override executable path/name for the active harness |
-| `--cwd DIR` | `-w` | Working directory for spawned harness windows |
+| `--cwd DIR` | `-w` | Working directory for spawned harness windows (default: current directory) |
 | `--session NAME` | `-s` | Target `tmux` session name (default: `GHPRs`) |
 | `--attach` / `--no-attach` | `-a` | Attach/switch to `tmux` session after launch |
 | `--output text\|json` | `-o` | Output format (`text` or `json`) |
@@ -85,7 +84,52 @@ Every subcommand and `config` action supports a single-character alias:
 | `Enter` / `l` | Launch selected harness in `tmux` for selected PRs |
 | `q` / `Esc` | Quit |
 
-Lists and TUI rows also display your review state (`YOU:APPROVE`, `YOU:REQUEST CHANGES`, `YOU:COMMENT`), other reviewers' count (`REV:<n>`), overall review decision (`APPROVED`, `CHANGES_REQUESTED`, `REVIEW_REQUIRED`), and CI status (`CI:<state>`). TUI auto-refresh defaults to `10m` (`auto_refresh` in config).
+Lists and TUI rows also display your review state (`YOU:APPROVE`, `YOU:REQUEST CHANGES`, `YOU:COMMENT`), other reviewers' count (`REV:<n>`), overall review decision (`APPROVED`, `CHANGES_REQUESTED`, `REVIEW_REQUIRED`), and CI status (`CI:<state>`). TUI auto-refresh defaults to `10m` (`tui.auto_refresh` in config).
+
+## Configuration
+
+Config file path: `~/.config/ghpr/config.yaml` (create with `ghpr config init`, override with `-c` / `--config` or `$GHPR_CONFIG`).
+
+```yaml
+github:
+  # token: ""          # optional; falls back to $GHPR_GITHUB_TOKEN, $GH_TOKEN, $GITHUB_TOKEN, `gh auth token`
+  query: "is:pr is:open archived:false review-requested:@me"
+  orgs: []
+  repos: []
+  include_drafts: false
+
+tui:
+  page_size: 15
+  auto_refresh: "10m"  # "30s", "10m", "1h", integer seconds, or "off"
+
+tmux:
+  session: "GHPRs"
+  auto_attach: true
+
+harness:
+  default: "omp"       # omp | opencode | antigravity (agy) | claude
+  profiles:
+    omp:
+      bin: "omp"
+      # cwd: "~/workspace" # optional; defaults to directory where ghpr is invoked
+      # args: ["--model", "sonnet"]
+    opencode:
+      bin: "opencode"
+      # args: ["--model", "anthropic/claude-sonnet-4-5"]
+    antigravity:
+      bin: "agy"
+      # args: ["--mode", "plan"]
+    claude:
+      bin: "claude"
+      # args: ["--model", "sonnet"]
+
+prompts:
+  default: "Review this pull request: {url}"
+  presets:
+    security: "Perform a security-focused review of {url} ({repo}#{number}: {title})"
+```
+
+Supported prompt placeholders: `{url}`, `{number}`, `{repo}`, `{title}`, `{author}`, `{base_ref}`, `{head_ref}`. If `{url}` is omitted, the PR URL is appended automatically.
 
 ## Development
 

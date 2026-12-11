@@ -69,7 +69,6 @@ _VALUE_FLAGS = {
     "--preset",
     "--harness",
     "-H",
-    "--harness-bin",
     "--cwd",
     "-w",
     "--session",
@@ -118,10 +117,10 @@ def _build_common_parser() -> argparse.ArgumentParser:
         help="Agent harness to launch: omp, opencode, antigravity (agy), or claude.",
     )
     common.add_argument(
-        "--harness-bin",
-        help="Override executable path/name for the selected harness.",
+        "-w",
+        "--cwd",
+        help="Working directory for spawned harness windows (default: current directory).",
     )
-    common.add_argument("-w", "--cwd", help="Working directory for spawned harness windows.")
     common.add_argument("-s", "--session", help="Target tmux session name (default: GHPRs).")
     common.add_argument(
         "-a",
@@ -323,8 +322,6 @@ def _load_effective_config(ns: argparse.Namespace) -> AppConfig:
         tmux_session=getattr(ns, "session", None),
         auto_attach=getattr(ns, "attach", None),
         harness=getattr(ns, "harness", None),
-        harness_bin=getattr(ns, "harness_bin", None),
-        omp_cwd=getattr(ns, "cwd", None),
     )
 
 

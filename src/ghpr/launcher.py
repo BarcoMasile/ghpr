@@ -63,7 +63,7 @@ def resolve_harness_bin(harness: str, bin_cfg: str | None = None) -> str:
     if not resolved:
         raise FatalError(
             f"{norm_harness} executable '{candidate}' not found in PATH. "
-            f"Install {norm_harness} or configure 'harness_bin' / 'harnesses.{norm_harness}.bin'."
+            f"Install {norm_harness} or configure 'harness.profiles.{norm_harness}.bin'."
         )
     return resolved
 

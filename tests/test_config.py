@@ -54,10 +54,9 @@ def test_load_and_save_config(tmp_path):
 def test_build_app_config_defaults_and_overrides():
     cfg = build_app_config(
         {
-            "orgs": ["org-a"],
-            "repos": ["org-a/r1"],
-            "page_size": 10,
-            "prompts": {"sec": "Security review {url}"},
+            "github": {"orgs": ["org-a"], "repos": ["org-a/r1"]},
+            "tui": {"page_size": 10},
+            "prompts": {"presets": {"sec": "Security review {url}"}},
         },
         orgs=["org-b", "org-a"],
         page_size=20,
@@ -79,7 +78,59 @@ def test_build_app_config_defaults_and_overrides():
     assert defaults.harness == "omp"
 
 
-def test_normalize_and_resolve_harness_settings(tmp_path):
+def test_build_app_config_nested_structure(monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    cfg = build_app_config(
+        {
+            "github": {
+                "token": "ghp_nested",
+                "query": "is:pr is:open",
+                "orgs": ["acme"],
+                "repos": ["acme/web"],
+                "include_drafts": True,
+            },
+            "tui": {
+                "page_size": 25,
+                "auto_refresh": "5m",
+            },
+            "tmux": {
+                "session": "WORK",
+                "auto_attach": False,
+            },
+            "harness": {
+                "default": "claude",
+                "profiles": {
+                    "claude": {"bin": "/opt/claude", "args": ["--model", "opus"]},
+                },
+            },
+            "prompts": {
+                "default": "Review {url}",
+                "presets": {"sec": "Security check {url}"},
+            },
+        }
+    )
+    assert cfg.github_token == "ghp_nested"
+    assert cfg.query == "is:pr is:open"
+    assert cfg.orgs == ["acme"]
+    assert cfg.repos == ["acme/web"]
+    assert cfg.include_drafts is True
+    assert cfg.page_size == 25
+    assert cfg.auto_refresh == "5m"
+    assert cfg.auto_refresh_seconds == 300
+    assert cfg.tmux_session == "WORK"
+    assert cfg.auto_attach is False
+    assert cfg.prompt == "Review {url}"
+    assert cfg.prompts == {"sec": "Security check {url}"}
+
+    h, bin_name, args, cwd = resolve_harness_settings(cfg)
+    assert h == "claude"
+    assert bin_name == "/opt/claude"
+    assert args == ["--model", "opus"]
+    assert cwd == str(tmp_path)
+
+
+def test_normalize_and_resolve_harness_settings(monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
     assert normalize_harness("agy") == "antigravity"
     assert normalize_harness("claude-code") == "claude"
     assert normalize_harness("OpenCode") == "opencode"
@@ -89,18 +140,32 @@ def test_normalize_and_resolve_harness_settings(tmp_path):
 
     cfg = build_app_config(
         {
-            "harness": "agy",
-            "harnesses": {
-                "antigravity": {"bin": "/opt/agy", "args": ["--mode", "plan"], "cwd": str(tmp_path)}
+            "harness": {
+                "default": "agy",
+                "profiles": {
+                    "antigravity": {
+                        "bin": "/opt/agy",
+                        "args": ["--mode", "plan"],
+                    },
+                    "claude": {
+                        "bin": "/opt/claude",
+                        "cwd": "/srv/work",
+                    },
+                },
             },
-            "harness_args": ["--model", "sonnet"],
         }
     )
     h, bin_name, args, cwd = resolve_harness_settings(cfg)
     assert h == "antigravity"
     assert bin_name == "/opt/agy"
-    assert args == ["--mode", "plan", "--model", "sonnet"]
+    assert args == ["--mode", "plan"]
     assert cwd == str(tmp_path)
+
+    cfg.harness = "claude"
+    _, _, _, claude_cwd = resolve_harness_settings(cfg)
+    assert claude_cwd == "/srv/work"
+    _, _, _, override_cwd = resolve_harness_settings(cfg, cwd_override="/custom/dir")
+    assert override_cwd == "/custom/dir"
 
 
 @pytest.mark.parametrize(
@@ -123,16 +188,17 @@ def test_parse_duration_seconds(raw, expected):
 @pytest.mark.parametrize(
     "raw",
     [
-        {"page_size": 0},
-        {"page_size": True},
-        {"auto_refresh": "not-a-duration"},
-        {"auto_refresh": True},
-        {"orgs": "not-a-list"},
-        {"repos": [123]},
-        {"include_drafts": "yes"},
-        {"auto_attach": "no"},
-        {"prompts": {"sec": 42}},
-        {"prompt": "   "},
+        {"github": "not-a-dict"},
+        {"tui": {"page_size": 0}},
+        {"tui": {"page_size": True}},
+        {"tui": {"auto_refresh": "not-a-duration"}},
+        {"tui": {"auto_refresh": True}},
+        {"github": {"orgs": "not-a-list"}},
+        {"github": {"repos": [123]}},
+        {"github": {"include_drafts": "yes"}},
+        {"tmux": {"auto_attach": "no"}},
+        {"prompts": {"presets": {"sec": 42}}},
+        {"prompts": {"default": "   "}},
     ],
 )
 def test_build_app_config_validation_errors(raw):
