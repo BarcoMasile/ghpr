@@ -3,7 +3,7 @@ requires = ["setuptools>=61"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "ghpr"
+name = "ghpr-cli"
 version = "0.3.0"
 description = "Interactive GitHub PR reviewer CLI launching AI agent harness sessions in tmux"
 license = "MIT"
