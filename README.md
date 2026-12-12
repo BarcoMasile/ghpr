@@ -11,8 +11,9 @@ Select PRs in the TUI and press `Enter`: ghpr creates the `GHPRs` `tmux` session
 1. **Install `ghpr`** (requires Python `>=3.12`, `tmux`, and at least one supported harness: `omp`, `opencode`, `agy`, or `claude`):
 
    ```sh
-   uv tool install git+https://github.com/BarcoMasile/ghpr.git
-   # or via Homebrew:
+   uv tool install ghpr-cli
+   # or via pip / pipx / Homebrew:
+   pip install ghpr-cli
    brew install BarcoMasile/mrb/ghpr
    ```
 
